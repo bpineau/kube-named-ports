@@ -15,7 +15,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 )
 
-func (g *Groups) syncGroup(ctx context.Context, raw string, ports map[string]int64) error {
+func (g *Groups) syncGroup(ctx context.Context, raw string, ports map[string]int64, refresh func(context.Context) (map[string]int64, error)) error {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	ref, err := g.instanceGroup(ctx, raw)
@@ -26,7 +26,17 @@ func (g *Groups) syncGroup(ctx context.Context, raw string, ports map[string]int
 	if err != nil {
 		return fmt.Errorf("get instance group: %w", err)
 	}
-	next, changed := mergePorts(group.NamedPorts, ports)
+	if _, changed := mergePorts(group.NamedPorts, ports); !changed {
+		return nil
+	}
+	// Discovery and earlier zonal operations can take minutes. A Service may
+	// have released a name since then, and subsequent passes cannot undo a write
+	// to an unclaimed name. Check the Service cache before submitting an update.
+	latest, err := refresh(ctx)
+	if err != nil {
+		return err
+	}
+	next, changed := mergePorts(group.NamedPorts, latest)
 	if !changed {
 		return nil
 	}

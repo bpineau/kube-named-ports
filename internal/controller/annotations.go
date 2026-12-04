@@ -2,7 +2,6 @@
 package controller
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -12,6 +11,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/json"
 )
 
 const (
@@ -23,7 +23,11 @@ const (
 func declaredPorts(annotations map[string]string) (map[string]int64, error) {
 	ports := make(map[string]int64)
 	if raw, ok := annotations[portMap]; ok {
-		if err := json.Unmarshal([]byte(raw), &ports); err != nil {
+		duplicates, err := json.UnmarshalStrict([]byte(raw), &ports, json.DisallowDuplicateFields)
+		if err == nil {
+			err = errors.Join(duplicates...)
+		}
+		if err != nil {
 			return nil, fmt.Errorf("invalid port-map: %w", err)
 		}
 		if ports == nil {

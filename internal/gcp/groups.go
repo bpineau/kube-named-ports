@@ -74,7 +74,7 @@ func (g *Groups) clusterLocation(ctx context.Context) (string, error) {
 
 // Sync discovers current node pools on each pass so replacements and blue-green
 // upgrades receive the same ports. A failing pool does not starve other pools.
-func (g *Groups) Sync(ctx context.Context, ports map[string]int64) error {
+func (g *Groups) Sync(ctx context.Context, ports map[string]int64, refresh func(context.Context) (map[string]int64, error)) error {
 	urls, err := g.groupURLs(ctx)
 	if err != nil {
 		return err
@@ -84,7 +84,7 @@ func (g *Groups) Sync(ctx context.Context, ports map[string]int64) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := g.syncGroup(ctx, raw, ports); err != nil {
+		if err := g.syncGroup(ctx, raw, ports, refresh); err != nil {
 			errs = append(errs, fmt.Errorf("sync %s: %w", raw, err))
 		}
 	}

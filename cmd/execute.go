@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -88,19 +90,6 @@ func readOptions(flags *pflag.FlagSet) (options, error) {
 	v.SetEnvPrefix("KMP")
 	v.SetEnvKeyReplacer(strings.NewReplacer("-", "_", ".", "_DOT_"))
 	v.AutomaticEnv()
-	var bindErr error
-	flags.VisitAll(func(f *pflag.Flag) {
-		switch f.Name {
-		case "config", "help", "version":
-			return
-		}
-		key := strings.Replace(f.Name, "log-", "log.", 1)
-		bindErr = errors.Join(bindErr, v.BindPFlag(key, f))
-	})
-	if bindErr != nil {
-		return options{}, bindErr
-	}
-
 	path, err := flags.GetString("config")
 	if err != nil {
 		return options{}, err
@@ -123,6 +112,9 @@ func readOptions(flags *pflag.FlagSet) (options, error) {
 			return options{}, fmt.Errorf("read configuration: %w", err)
 		}
 	}
+	if err := bindOptions(v, flags); err != nil {
+		return options{}, err
+	}
 	var o options
 	if err := v.UnmarshalExact(&o); err != nil {
 		return o, fmt.Errorf("decode configuration: %w", err)
@@ -134,6 +126,12 @@ func readOptions(flags *pflag.FlagSet) (options, error) {
 	}
 	if o.Cluster == "" {
 		return o, errors.New("cluster name is required")
+	}
+	// Either spelling overrides both spellings in lower-priority sources.
+	if loc, zone := flags.Lookup("location"), flags.Lookup("zone"); loc.Changed || zone.Changed {
+		o.Location, o.Zone = loc.Value.String(), zone.Value.String()
+	} else if loc, zone := os.Getenv("KMP_LOCATION"), os.Getenv("KMP_ZONE"); loc != "" || zone != "" {
+		o.Location, o.Zone = loc, zone
 	}
 	if o.Location != "" && o.Zone != "" && o.Location != o.Zone {
 		return o, errors.New("--zone and --location specify different locations")
@@ -148,4 +146,32 @@ func readOptions(flags *pflag.FlagSet) (options, error) {
 		return o, errors.New("resync-interval is outside the supported duration range")
 	}
 	return o, nil
+}
+
+func bindOptions(v *viper.Viper, flags *pflag.FlagSet) error {
+	fileKeys := v.AllKeys()
+	var err error
+	flags.VisitAll(func(f *pflag.Flag) {
+		if err != nil || f.Name == "config" || f.Name == "help" || f.Name == "version" {
+			return
+		}
+		key := strings.Replace(f.Name, "log-", "log.", 1)
+		// Check the selected file or environment value before Viper introduces
+		// flag defaults and weak conversions (e.g. "" to false or 0.5 to 0).
+		value := v.Get(key)
+		if !f.Changed && (value != nil || slices.Contains(fileKeys, key)) {
+			switch f.Value.Type() {
+			case "bool":
+				_, err = strconv.ParseBool(fmt.Sprint(value))
+			case "int":
+				_, err = strconv.ParseInt(fmt.Sprint(value), 0, strconv.IntSize)
+			}
+			if err != nil {
+				err = fmt.Errorf("invalid %s: %w", key, err)
+				return
+			}
+		}
+		err = v.BindPFlag(key, f)
+	})
+	return err
 }

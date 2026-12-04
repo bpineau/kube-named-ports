@@ -1,7 +1,9 @@
 package gcp
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -36,6 +38,13 @@ func testGroups(t *testing.T, handler http.HandlerFunc) *Groups {
 		t.Fatal(err)
 	}
 	return &Groups{gke: gke, compute: gce, project: "test", cluster: "example"}
+}
+
+func syncPorts(t *testing.T, g *Groups, ports map[string]int64) error {
+	t.Helper()
+	return g.Sync(t.Context(), ports, func(context.Context) (map[string]int64, error) {
+		return ports, nil
+	})
 }
 
 func TestSyncAgainstGoogleAPI(t *testing.T) {
@@ -101,7 +110,7 @@ func TestSyncAgainstGoogleAPI(t *testing.T) {
 				}
 			})
 			g.dryRun = mode == "dry run"
-			sync := func() error { return g.Sync(t.Context(), map[string]int64{"web": 443}) }
+			sync := func() error { return syncPorts(t, g, map[string]int64{"web": 443}) }
 			err := sync()
 			if mode == "conflict" {
 				if err == nil {
@@ -144,7 +153,7 @@ func TestUnsafeDiscoveryStopsBeforeCompute(t *testing.T) {
 			}
 			_, _ = fmt.Fprint(w, body)
 		})
-		if err := g.Sync(t.Context(), map[string]int64{"web": 80}); err == nil {
+		if err := syncPorts(t, g, map[string]int64{"web": 80}); err == nil {
 			t.Errorf("accepted %s", body)
 		}
 	}
@@ -178,7 +187,7 @@ func TestOneUnavailableGroupDoesNotBlockAnotherZone(t *testing.T) {
 		}
 	})
 	g.location = "us-central1"
-	err := g.Sync(t.Context(), map[string]int64{"web": 80})
+	err := syncPorts(t, g, map[string]int64{"web": 80})
 	if err == nil || !strings.Contains(err.Error(), "404") || !updated {
 		t.Fatalf("error %v, updated group in second zone %t", err, updated)
 	}
@@ -197,7 +206,29 @@ func TestMissingFingerprintPreventsWrite(t *testing.T) {
 		}
 	})
 	g.location = "us-central1"
-	if err := g.Sync(t.Context(), map[string]int64{"web": 80}); err == nil || !strings.Contains(err.Error(), "fingerprint") {
+	if err := syncPorts(t, g, map[string]int64{"web": 80}); err == nil || !strings.Contains(err.Error(), "fingerprint") {
 		t.Fatalf("unexpected error %v", err)
+	}
+}
+
+func TestServiceCacheErrorPreventsWrite(t *testing.T) {
+	g := testGroups(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET " + poolList:
+			_, _ = fmt.Fprintf(w, `{"nodePools":[{"instanceGroupUrls":[%q]}]}`, groupPath)
+		case "GET " + groupPath:
+			_, _ = fmt.Fprint(w, `{"fingerprint":"djE="}`)
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	})
+	g.location = "us-central1"
+	cacheErr := errors.New("Service cache unavailable")
+	err := g.Sync(t.Context(), map[string]int64{"web": 80}, func(context.Context) (map[string]int64, error) {
+		return nil, cacheErr
+	})
+	if !errors.Is(err, cacheErr) {
+		t.Fatalf("sync error = %v, want %v", err, cacheErr)
 	}
 }

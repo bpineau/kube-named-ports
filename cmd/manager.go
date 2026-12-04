@@ -9,7 +9,6 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
@@ -43,26 +42,33 @@ func run(ctx context.Context, o options) error {
 	if err != nil {
 		return err
 	}
-	return runManager(ctx, config, o, groups)
+	mgr, err := ctrl.NewManager(config, o.managerOptions())
+	if err != nil {
+		return fmt.Errorf("create manager: %w", err)
+	}
+	if err := setupManager(ctx, mgr, time.Duration(o.ResyncInterval)*time.Second, groups); err != nil {
+		return err
+	}
+	return mgr.Start(ctx)
 }
 
-func runManager(ctx context.Context, config *rest.Config, o options, groups controller.GroupSyncer) error {
+func (o options) managerOptions() ctrl.Options {
 	probes := "0"
 	if o.HealthPort != 0 {
 		probes = ":" + strconv.Itoa(o.HealthPort)
 	}
-	mgr, err := ctrl.NewManager(config, ctrl.Options{
+	return ctrl.Options{
 		HealthProbeBindAddress:  probes,
 		LivenessEndpointName:    "/health",
 		LeaderElection:          o.LeaderElect,
 		LeaderElectionID:        "kube-named-ports.io",
 		LeaderElectionNamespace: o.LeaderNamespace,
 		Metrics:                 metricsserver.Options{BindAddress: o.MetricsAddress},
-	})
-	if err != nil {
-		return fmt.Errorf("create manager: %w", err)
 	}
-	r := controller.Reconciler{Reader: mgr.GetClient(), Groups: groups, Interval: time.Duration(o.ResyncInterval) * time.Second}
+}
+
+func setupManager(ctx context.Context, mgr ctrl.Manager, interval time.Duration, groups controller.GroupSyncer) error {
+	r := controller.Reconciler{Reader: mgr.GetClient(), Groups: groups, Interval: interval}
 	if err := r.SetupWithManager(ctx, mgr); err != nil {
 		return fmt.Errorf("register Service controller: %w", err)
 	}
@@ -81,5 +87,5 @@ func runManager(ctx context.Context, config *rest.Config, o options, groups cont
 	}); err != nil {
 		return err
 	}
-	return mgr.Start(ctx)
+	return nil
 }

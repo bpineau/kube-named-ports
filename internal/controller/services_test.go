@@ -21,7 +21,7 @@ type recordSync struct {
 	calls int
 }
 
-func (s *recordSync) Sync(_ context.Context, ports map[string]int64) error {
+func (s *recordSync) Sync(_ context.Context, ports map[string]int64, _ func(context.Context) (map[string]int64, error)) error {
 	s.ports = maps.Clone(ports)
 	s.calls++
 	return nil
@@ -67,5 +67,27 @@ func TestInvalidAnnotations(t *testing.T) {
 		if _, err := declaredPorts(annotations); err == nil {
 			t.Errorf("accepted %v", annotations)
 		}
+	}
+}
+
+func TestPortMapRejectsDuplicateNames(t *testing.T) {
+	for _, raw := range []string{`{"web":80,"web":443}`, `{"web":80,"w\u0065b":443}`} {
+		if ports, err := declaredPorts(map[string]string{portMap: raw}); err == nil {
+			t.Errorf("ambiguous port-map accepted as %v", ports)
+		}
+	}
+}
+
+func TestFailingGroupCannotPostponeHealthyGroupDriftChecks(t *testing.T) {
+	const interval = 10 * time.Second
+	req := ctrl.Request{}
+	limiter := retryLimiter(interval)
+	for range 25 {
+		if delay := limiter.When(req); delay > interval {
+			t.Fatalf("group failure postponed cluster reconciliation by %v, interval %v", delay, interval)
+		}
+	}
+	if retryLimiter(0) != nil {
+		t.Fatal("event-only mode should use the default controller retry policy")
 	}
 }

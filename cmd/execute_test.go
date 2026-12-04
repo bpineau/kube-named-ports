@@ -94,3 +94,78 @@ func TestLocalBinaryIsNotLoadedAsConfiguration(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestLocationAliasUsesHighestPrecedence(t *testing.T) {
+	for _, tc := range []struct {
+		name, fileKey, envLocation, envZone string
+		flags                               []string
+		want                                string
+		wantErr                             bool
+	}{
+		{name: "flag replaces legacy file key", fileKey: "zone", flags: []string{"--location=new"}, want: "new"},
+		{name: "legacy flag replaces environment", envLocation: "old", flags: []string{"--zone=new"}, want: "new"},
+		{name: "environment replaces canonical file key", fileKey: "location", envZone: "new", want: "new"},
+		{name: "explicit empty flag enables discovery", fileKey: "zone", flags: []string{"--location="}},
+		{name: "conflicting environment values", envLocation: "one", envZone: "two", wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("KMP_LOCATION", tc.envLocation)
+			t.Setenv("KMP_ZONE", tc.envZone)
+			config := "cluster: example\n"
+			if tc.fileKey != "" {
+				config += tc.fileKey + ": old\n"
+			}
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(path, []byte(config), 0600); err != nil {
+				t.Fatal(err)
+			}
+			cmd := newCommand(func(_ context.Context, o options) error {
+				if tc.wantErr || o.Location != tc.want {
+					t.Errorf("started with location %q, want %q", o.Location, tc.want)
+				}
+				return nil
+			})
+			cmd.SetArgs(append([]string{"--config", path}, tc.flags...))
+			if err := cmd.Execute(); (err != nil) != tc.wantErr {
+				t.Fatalf("execute error = %v", err)
+			}
+		})
+	}
+}
+
+func TestRejectLossyConfigurationValues(t *testing.T) {
+	for _, setting := range []string{`dry-run: ""`, "dry-run:", "dry-run: 0.3", "leader-elect: 2", "resync-interval: 0.5", "healthcheck-port: true"} {
+		t.Run(setting, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(path, []byte("cluster: example\n"+setting+"\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			cmd := newCommand(func(_ context.Context, o options) error {
+				t.Fatalf("accepted %s (dry run %t, interval %d)", setting, o.DryRun, o.ResyncInterval)
+				return nil
+			})
+			cmd.SetArgs([]string{"--config", path})
+			if err := cmd.Execute(); err == nil {
+				t.Fatal("expected invalid configuration to fail")
+			}
+		})
+	}
+}
+
+func TestOverriddenConfigValuesDoNotPreventStartup(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("cluster: example\ndry-run:\nresync-interval: 0.5\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("KMP_RESYNC_INTERVAL", "60")
+	cmd := newCommand(func(_ context.Context, o options) error {
+		if !o.DryRun || o.ResyncInterval != 60 {
+			t.Errorf("dry run %t, interval %d", o.DryRun, o.ResyncInterval)
+		}
+		return nil
+	})
+	cmd.SetArgs([]string{"--config", path, "--dry-run"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -16,13 +16,14 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/client-go/rest"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 )
 
 type updates chan map[string]int64
 
-func (ch updates) Sync(ctx context.Context, ports map[string]int64) error {
+func (ch updates) Sync(ctx context.Context, ports map[string]int64, _ func(context.Context) (map[string]int64, error)) error {
 	select {
 	case ch <- ports:
 		return nil
@@ -82,25 +83,15 @@ func TestManagerWatchesServices(t *testing.T) {
 		t.Fatal(err)
 	}
 	opts := options{HealthPort: addr.Port, MetricsAddress: "0", LeaderElect: true, LeaderNamespace: "kube-named-ports"}
-	ch := make(updates, 10)
-	done := make(chan error, 1)
-	go func() { done <- runManager(ctx, controllerConfig, opts, ch) }()
-	t.Cleanup(func() {
-		cancel()
-		select {
-		case err := <-done:
-			if err != nil {
-				t.Error(err)
-			}
-		case <-time.After(5 * time.Second):
-			t.Error("manager did not shut down")
-		}
-	})
-	await := func(want map[string]int64) {
+	ch, stopLeader := startReplica(t, ctx, controllerConfig, opts)
+	await := func(ch updates, want map[string]int64) {
 		t.Helper()
 		for {
 			select {
-			case ports := <-ch:
+			case ports, active := <-ch:
+				if !active {
+					t.Fatal("manager stopped before reporting expected ports")
+				}
 				if maps.Equal(ports, want) {
 					return
 				}
@@ -125,7 +116,7 @@ func TestManagerWatchesServices(t *testing.T) {
 		return s
 	}
 	base := create("base", `{"http":80}`)
-	await(map[string]int64{"http": 80})
+	await(ch, map[string]int64{"http": 80})
 	for _, path := range []string{"/health", "/readyz"} {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr.String()+path, nil)
 		if err != nil {
@@ -141,19 +132,71 @@ func TestManagerWatchesServices(t *testing.T) {
 		}
 	}
 	extra := create("extra", `{"tls":443}`)
-	await(map[string]int64{"http": 80, "tls": 443})
+	await(ch, map[string]int64{"http": 80, "tls": 443})
 	base.Annotations = nil
 	if err := c.Update(ctx, base); err != nil {
 		t.Fatal(err)
 	}
-	await(map[string]int64{"tls": 443})
+	await(ch, map[string]int64{"tls": 443})
 	base.Annotations = map[string]string{"kube-named-ports.io/port-map": `{"web":8080}`}
 	if err := c.Update(ctx, base); err != nil {
 		t.Fatal(err)
 	}
-	await(map[string]int64{"web": 8080, "tls": 443})
+	await(ch, map[string]int64{"web": 8080, "tls": 443})
 	if err := c.Delete(ctx, extra); err != nil {
 		t.Fatal(err)
 	}
-	await(map[string]int64{"web": 8080})
+	await(ch, map[string]int64{"web": 8080})
+
+	opts.HealthPort = 0
+	standby, _ := startReplica(t, ctx, controllerConfig, opts)
+	create("metrics", `{"metrics":9090}`)
+	want := map[string]int64{"web": 8080, "metrics": 9090}
+	await(ch, want)
+	select {
+	case <-standby:
+		t.Fatal("standby reconciled while the original leader held the Lease")
+	default:
+	}
+	stopLeader()
+	await(standby, want)
+}
+
+func startReplica(t *testing.T, ctx context.Context, cfg *rest.Config, opts options) (updates, context.CancelFunc) {
+	t.Helper()
+	managerOptions := opts.managerOptions()
+	// Production replicas have separate processes and metric registries.
+	managerOptions.Controller.SkipNameValidation = new(true)
+	managerOptions.LeaseDuration = new(4 * time.Second)
+	managerOptions.RenewDeadline = new(2 * time.Second)
+	managerOptions.RetryPeriod = new(400 * time.Millisecond)
+	mgr, err := ctrl.NewManager(cfg, managerOptions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch := make(updates, 10)
+	if err := setupManager(ctx, mgr, 0, ch); err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	go func() {
+		done <- mgr.Start(ctx)
+		close(ch)
+	}()
+	t.Cleanup(func() {
+		stop()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Error(err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Error("manager did not shut down")
+		}
+	})
+	if !mgr.GetCache().WaitForCacheSync(ctx) {
+		t.Fatal("replica failed to synchronize its Service cache")
+	}
+	return ch, stop
 }
