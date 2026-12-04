@@ -59,5 +59,8 @@ jobs:
         run: |
           sha256sum --check ./*_checksums.txt
           expected="kube-named-ports version $(jq -r .version metadata.json)"
-          test "$(docker run --rm bpineau/kube-named-ports:snapshot-amd64 version)" = "$expected"
-          test "$(docker image inspect --format '{{.Architecture}}' bpineau/kube-named-ports:snapshot-arm64)" = arm64
+          for registry in ghcr.io docker.io; do
+            image="$registry/bpineau/kube-named-ports"
+            test "$(docker run --rm --pull=never "$image:snapshot-amd64" version)" = "$expected"
+            test "$(docker image inspect --format '{{.Architecture}}' "$image:snapshot-arm64")" = arm64
+          done

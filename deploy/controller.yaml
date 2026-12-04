@@ -84,7 +84,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: controller
-          image: kube-named-ports:local
+          image: ghcr.io/bpineau/kube-named-ports:v0.6.0
           args:
             - --cluster=example
             - --leader-elect

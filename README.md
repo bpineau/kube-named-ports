@@ -62,7 +62,7 @@ For example, set `KMP_RESYNC_INTERVAL=60` to check every minute or `KMP_LOG_DOT_
 
 ## Deploy on GKE
 
-In the example Deployment, replace `kube-named-ports:local` with an image the cluster can pull and set `--cluster` to your cluster's name. You can also build the Dockerfile from this checkout and push the image to your own registry. [Deployment manifest](deploy/controller.yaml)
+The example Deployment uses `ghcr.io/bpineau/kube-named-ports:v0.6.0` from GitHub Container Registry. Set `--cluster` to your cluster's name in `deploy/controller.yaml`, then run `kubectl apply -k deploy`. The image supports Linux on amd64 and arm64. Docker Hub also hosts it at `docker.io/bpineau/kube-named-ports:v0.6.0`. To use your own registry, build the Dockerfile from this checkout, push the image, and update the Deployment's image reference. [Deployment manifest](deploy/controller.yaml)
 
 When using its mounted Kubernetes ServiceAccount token, the controller reads the cluster name, control plane location, and project from the GKE metadata server at startup. It fills in an omitted project or location and checks every explicitly configured value, including a project given by number. If metadata is unavailable or the target differs, startup fails, including in dry-run mode. With external kubeconfig credentials, select the context that corresponds to the GKE target. [GKE metadata endpoints](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/workload-identity#metadata_server)
 
@@ -83,7 +83,7 @@ Dry runs require only the permissions for discovery and reads. [List node pools]
 
 ### Restrict which namespaces can declare ports
 
-The release archives include both deployment examples. For a fresh, namespace-scoped installation, customize the image and cluster as above and apply `kubectl apply -k examples/restricted`. The example watches only `default`. It grants the controller's ServiceAccount permission to list and watch Services there through a RoleBinding. Leader election still uses a Lease in the controller's own namespace. [Restricted deployment](examples/restricted/kustomization.yaml) · [Service reader binding](examples/restricted/service-reader.yaml)
+The release archives include both deployment examples. For a fresh, namespace-scoped installation, set the cluster name as described above, then run `kubectl apply -k examples/restricted`. The example watches only `default`. It grants the controller's ServiceAccount permission to list and watch Services there through a RoleBinding. Leader election still uses a Lease in the controller's own namespace. [Restricted deployment](examples/restricted/kustomization.yaml) · [Service reader binding](examples/restricted/service-reader.yaml)
 
 To watch several namespaces, set `--watch-namespaces=apps,platform` and create the Service reader RoleBinding in each of those namespaces. The flag can also be repeated. In YAML, use `watch-namespaces: [apps, platform]`, or set `KMP_WATCH_NAMESPACES=apps,platform`. Omit the option for cluster-wide access. An explicitly empty list is invalid.
 
@@ -98,6 +98,8 @@ make lint      # Run golangci-lint v2
 docker build -t kube-named-ports:local .
 ```
 
-To test the release locally, run `goreleaser release --snapshot` with Docker running. GoReleaser creates Linux and macOS archives for amd64 and arm64, writes SHA-256 checksums to `dist/`, and loads both Linux images into Docker. For example, on an arm64 machine, run `docker run --rm bpineau/kube-named-ports:snapshot-arm64 version`.
+To test the release locally, run `goreleaser release --snapshot` with Docker running. GoReleaser creates Linux and macOS archives for amd64 and arm64, writes SHA-256 checksums to `dist/`, and loads both Linux images into Docker. For example, on an arm64 machine, run `docker run --rm --pull=never ghcr.io/bpineau/kube-named-ports:snapshot-arm64 version`.
 
-Pushing a version tag such as `v1.2.3` runs the tests on the tagged commit, then publishes the archives and checksums to GitHub Releases and a multi-platform image to Docker Hub. Stable releases also update the `latest` image tag. A tag such as `v1.2.3-rc.1` publishes a GitHub prerelease and an image tagged with that version. The release workflow uses the repository's `DOCKER_TOKEN` secret for Docker Hub. [GitHub Releases](https://github.com/bpineau/kube-named-ports/releases) · [Docker Hub](https://hub.docker.com/r/bpineau/kube-named-ports)
+Pushing a version tag such as `v0.6.0` runs the tests on the tagged commit, then publishes the archives and checksums to GitHub Releases and the multi-platform image to both GitHub Container Registry and Docker Hub. Both registries use the Git tag as the image tag. Stable releases also update `latest`. A tag such as `v0.6.0-rc.1` creates a GitHub prerelease. [GitHub Releases](https://github.com/bpineau/kube-named-ports/releases) · [GitHub Container Registry](https://github.com/bpineau/kube-named-ports/pkgs/container/kube-named-ports) · [Docker Hub](https://hub.docker.com/r/bpineau/kube-named-ports)
+
+The release workflow uses its built-in `GITHUB_TOKEN` for GitHub Container Registry and the repository's `DOCKER_TOKEN` secret for Docker Hub. After the first GHCR publication, set the package visibility to **Public** so clusters can pull the image without credentials. [GitHub package visibility](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility#configuring-visibility-of-container-images-for-your-personal-account)

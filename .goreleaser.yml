@@ -18,7 +18,9 @@ archives:
 dockers_v2:
   - dockerfile: Dockerfile.goreleaser
     extra_files: [LICENSE]
-    images: [bpineau/kube-named-ports]
+    images:
+      - ghcr.io/bpineau/kube-named-ports
+      - docker.io/bpineau/kube-named-ports
     tags:
       - '{{ if .IsSnapshot }}snapshot{{ else }}{{ .Tag }}{{ end }}'
       - '{{ if and (not .IsSnapshot) (not .Prerelease) }}latest{{ end }}'
