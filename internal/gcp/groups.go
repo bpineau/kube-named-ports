@@ -15,7 +15,7 @@ import (
 	"google.golang.org/api/container/v1"
 )
 
-// Groups reuses authenticated GKE and Compute clients across reconciliations.
+// Groups manages instance group named ports through the GKE and Compute Engine APIs.
 type Groups struct {
 	gke      *container.Service
 	compute  *compute.Service
@@ -33,7 +33,7 @@ func New(ctx context.Context, project, location, cluster string, dryRun bool) (*
 		var err error
 		project, err = metadata.ProjectIDWithContext(lookup)
 		if err != nil {
-			return nil, fmt.Errorf("discover project from metadata (or specify --project): %w", err)
+			return nil, fmt.Errorf("read project ID from instance metadata (set --project to supply it explicitly): %w", err)
 		}
 	}
 	gke, err := container.NewService(ctx)
@@ -42,7 +42,7 @@ func New(ctx context.Context, project, location, cluster string, dryRun bool) (*
 	}
 	gce, err := compute.NewService(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("initialize Compute client: %w", err)
+		return nil, fmt.Errorf("initialize Compute Engine client: %w", err)
 	}
 	return &Groups{gke: gke, compute: gce, project: project, location: location, cluster: cluster, dryRun: dryRun}, nil
 }
@@ -57,7 +57,7 @@ func (g *Groups) clusterLocation(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("discover GKE cluster: %w", err)
 	}
 	if len(list.MissingZones) > 0 {
-		return "", fmt.Errorf("incomplete GKE discovery in %v; specify --location", list.MissingZones)
+		return "", fmt.Errorf("GKE could not search these zones: %v (specify --location)", list.MissingZones)
 	}
 	locations := lo.FilterMap(list.Clusters, func(c *container.Cluster, _ int) (string, bool) {
 		return c.Location, c.Name == g.cluster && c.Location != ""
@@ -68,12 +68,12 @@ func (g *Groups) clusterLocation(ctx context.Context) (string, error) {
 	case 1:
 		return locations[0], nil
 	default:
-		return "", fmt.Errorf("cluster %q exists in %v; specify --location", g.cluster, locations)
+		return "", fmt.Errorf("multiple locations contain a cluster named %q: %v (specify --location)", g.cluster, locations)
 	}
 }
 
-// Sync discovers current node pools on each pass so replacements and blue-green
-// upgrades receive the same ports. A failing pool does not starve other pools.
+// Sync rediscovers node pools on each pass to cover replacements and blue-green
+// upgrades. If one instance group fails, Sync continues with the remaining groups.
 func (g *Groups) Sync(ctx context.Context, ports map[string]int64, refresh func(context.Context) (map[string]int64, error)) error {
 	urls, err := g.groupURLs(ctx)
 	if err != nil {
@@ -147,7 +147,7 @@ func (g *Groups) instanceGroup(ctx context.Context, raw string) (groupRef, error
 		return groupRef{}, err
 	}
 	if group.kind != "instanceGroups" {
-		return groupRef{}, fmt.Errorf("unexpected backing group %q", manager.InstanceGroup)
+		return groupRef{}, fmt.Errorf("expected an instance group URL, got %q", manager.InstanceGroup)
 	}
 	return group, nil
 }

@@ -2,11 +2,11 @@
 
 [![CI](https://github.com/bpineau/kube-named-ports/actions/workflows/ci.yml/badge.svg)](https://github.com/bpineau/kube-named-ports/actions/workflows/ci.yml)
 
-Declare Compute Engine named ports on a GKE cluster's node pools with Kubernetes Service annotations. The controller watches Services across all namespaces and reconciles each backing instance group, including groups in different zones of a regional cluster.
+Use Kubernetes Service annotations to manage Compute Engine named ports on a GKE cluster. The controller watches Services in every namespace and applies their declarations to each node pool's instance groups, including groups in different zones.
 
-## Declare a port
+## Declare a named port
 
-Set the port number that the backend serves on the node. For a NodePort Service, use its allocated NodePort. The annotations are explicit and independent of the Service's `port` and `targetPort`.
+Annotate a Service with the name and port number that the load balancer should use to reach the backend on a node. For a NodePort Service, use the allocated `nodePort`. The controller reads the annotations independently of the Service's `port` and `targetPort`.
 
 ```yaml
 apiVersion: v1
@@ -26,7 +26,7 @@ spec:
       nodePort: 30080
 ```
 
-To declare several names on one Service, use a JSON object in a string annotation.
+To declare several named ports on one Service, put a JSON object in the `port-map` annotation.
 
 ```yaml
 metadata:
@@ -34,47 +34,61 @@ metadata:
     kube-named-ports.io/port-map: '{"web":30080,"tls":30443}'
 ```
 
-Names must be lowercase RFC 1035 labels of 1 to 63 characters. Port numbers range from 1 to 65535. Each name may appear only once in a JSON port map. If both annotation formats specify the same name on one Service, the explicit name/value pair takes precedence. An invalid declaration skips that Service and produces a log entry. When different Services declare different numbers for the same name, the controller logs the conflict and continues with the other names. [Compute named port fields](https://docs.cloud.google.com/compute/docs/reference/rest/v1/instanceGroups/setNamedPorts)
+Port names must be lowercase RFC 1035 labels, 1 to 63 characters long. Port numbers must be between 1 and 65535. Each name can appear only once in the JSON object. If a Service declares the same name in both formats, the `port-name` and `port-value` pair takes precedence. [Compute Engine named port fields](https://docs.cloud.google.com/compute/docs/reference/rest/v1/instanceGroups/setNamedPorts)
 
-A declared name owns all of its port numbers on each group. Other names retain all their existing numbers, including names with several ports. Removing an annotation or deleting a Service releases its declaration. Ports already in Compute stay in place until explicitly changed. Service writers can affect cluster-wide load balancer backends through these annotations. [Named ports and load balancing](https://docs.cloud.google.com/compute/docs/instance-groups/adding-an-instance-group-to-a-load-balancer#multiple_port_numbers_for_a_named_port)
+The controller logs invalid declarations and skips the affected Service. If two Services assign different numbers to the same name, the controller logs the conflict and continues to manage the other names.
 
-## Run
+A declaration replaces all port numbers for that name on each instance group. Other names keep all of their existing port numbers. Removing an annotation or deleting a Service leaves the last value in Compute Engine and stops the controller from managing it, unless another Service still declares the name. Anyone who can annotate a Service can therefore change load balancer backends across the cluster. [Multiple port numbers for a named port](https://docs.cloud.google.com/compute/docs/instance-groups/adding-an-instance-group-to-a-load-balancer#multiple_port_numbers_for_a_named_port)
 
-Build with Go 1.27. Start with a read-only preview using the Kubernetes context and Google Application Default Credentials for the target cluster.
+## Run locally
+
+Build with Go 1.27. To preview changes, select a Kubernetes context for the target cluster and configure Google Application Default Credentials. Pass `--dry-run` to see which instance groups the controller would update. [Application Default Credentials](https://docs.cloud.google.com/docs/authentication/application-default-credentials)
 
 ```sh
 make build
 ./kube-named-ports --cluster=example --project=example-project --location=us-central1 --dry-run
 ```
 
-Set `--location` to the control plane's region or zone. The existing `--zone` flag is an alias. With no location, the controller looks across all locations in the project for a unique match. In GKE, the project can be read from the metadata server. Local runs use standard kubeconfig loading, including `KUBECONFIG`. [GKE cluster discovery](https://docs.cloud.google.com/kubernetes-engine/docs/reference/rest/v1/projects.locations.clusters/list) · [Application Default Credentials](https://docs.cloud.google.com/docs/authentication/application-default-credentials)
+Set `--location` to the region or zone of the GKE control plane. The `--zone` flag is an alias. If you omit the location, the controller searches the project for a cluster with that name. If several clusters match, specify the location. On GKE, the controller can read the project ID from the metadata server. For Kubernetes credentials, it uses the standard kubeconfig loading rules, including `KUBECONFIG`. [GKE cluster discovery](https://docs.cloud.google.com/kubernetes-engine/docs/reference/rest/v1/projects.locations.clusters/list)
 
-Service changes trigger reconciliation immediately. The controller also checks for cloud-side drift and new node pools every 900 seconds while it has active declarations. `--resync-interval=0` disables the periodic check. API errors are retried with backoff. Before writing a group, the controller rechecks the declarations in the Service cache. Each write includes the group's current fingerprint and waits for the zonal operation to finish. [Node pool instance groups](https://docs.cloud.google.com/kubernetes-engine/docs/reference/rest/v1/projects.locations.clusters.nodePools) · [Compute optimistic locking](https://docs.cloud.google.com/compute/docs/reference/rest/v1/instanceGroups/setNamedPorts) · [Zonal operations](https://docs.cloud.google.com/compute/docs/reference/rest/v1/zoneOperations/wait)
+Changes to Service declarations trigger reconciliation. As long as at least one named port is active, the controller also checks for new node pools and changes in Compute Engine every 900 seconds by default. Set `--resync-interval=0` to disable periodic checks. The controller retries API errors with backoff.
 
-Use `--help` for all flags. Configuration precedence is flags, then `KMP_` environment variables, then the configuration file, then defaults. This applies across the `zone` and `location` aliases. Boolean and integer settings must be valid at the selected precedence. For example, `KMP_RESYNC_INTERVAL=60` sets the interval and `KMP_LOG_DOT_LEVEL=info` sets the log level. Use `--config=path.yaml` to select a file. The default search looks for `kube-named-ports.yaml` in `/etc/knp`, `/etc/kmp`, the home directory and the working directory. An explicitly requested file must be readable.
+Before each write, the controller rechecks the declarations in its Service cache and includes the instance group's fingerprint in the request. This lets Compute Engine reject concurrent updates made with an outdated fingerprint. The controller then waits for the zonal operation to finish. [GKE node pool instance groups](https://docs.cloud.google.com/kubernetes-engine/docs/reference/rest/v1/projects.locations.clusters.nodePools) · [Compute Engine fingerprints](https://docs.cloud.google.com/compute/docs/reference/rest/v1/instanceGroups/setNamedPorts) · [Zonal operations](https://docs.cloud.google.com/compute/docs/reference/rest/v1/zoneOperations/wait)
+
+## Configuration
+
+Run `kube-named-ports --help` for the full list of flags. Command-line flags take precedence over `KMP_` environment variables, which take precedence over the configuration file and built-in defaults. This order also applies when you use `zone` in one place and `location` in another. The controller validates the effective value of each boolean and integer option.
+
+For example, set `KMP_RESYNC_INTERVAL=60` to check every minute or `KMP_LOG_DOT_LEVEL=info` to log at the info level. Use `--config=path.yaml` to select a configuration file. Without that flag, the controller looks for a configuration file named `kube-named-ports` with a supported extension, such as `.yaml`, in `/etc/knp`, `/etc/kmp`, your home directory, then the working directory. If you specify a file, the controller must be able to read it.
 
 ## Deploy on GKE
 
-Build the image from this checkout, push it to a registry accessible to the cluster, and set that image and the target cluster in the example manifest. The manifest includes a ServiceAccount, RBAC, a Deployment with Lease leader election, and HTTP probes. Liveness uses `/health`. Readiness uses `/readyz` and checks that the Service cache has synchronized. Prometheus metrics are opt-in through `--metrics-bind-address`. [Deployment manifest](deploy/controller.yaml)
+In the example Deployment, replace `kube-named-ports:local` with an image the cluster can pull and set `--cluster` to your cluster's name. You can also build the Dockerfile from this checkout and push the image to your own registry. [Deployment manifest](deploy/controller.yaml)
 
-Use Workload Identity Federation for GKE to grant the Deployment's Kubernetes ServiceAccount access to the target project. Enable the Kubernetes Engine and Compute Engine APIs. The Google identity needs the following permissions. [Authenticate GKE workloads](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/workload-identity)
+The manifest creates a ServiceAccount and grants it permission to watch Services and participate in leader election using a Kubernetes Lease. The liveness probe uses `/health`. The readiness probe uses `/readyz` and succeeds once the Service cache has synchronized. To expose Prometheus metrics, set `--metrics-bind-address`.
 
-| Google Cloud permission | Used for |
+Enable the Kubernetes Engine and Compute Engine APIs. Use Workload Identity Federation for GKE to grant the Deployment's ServiceAccount access to the target project. The controller uses the following Google Cloud permissions. [Authenticate GKE workloads](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/workload-identity)
+
+| Permission | Purpose |
 | --- | --- |
-| `container.clusters.list` | Discover the cluster when `--location` is omitted |
-| `container.clusters.get` | List the target cluster's node pools |
-| `compute.instanceGroupManagers.get` | Resolve a managed instance group's backing resource |
-| `compute.instanceGroups.get` | Read current named ports and their fingerprint |
-| `compute.instanceGroups.update` | Apply an update |
-| `compute.zoneOperations.get` | Wait for that update to complete |
+| `container.clusters.list` | Find the cluster when `--location` is omitted |
+| `container.clusters.get` | List the cluster's node pools |
+| `compute.instanceGroupManagers.get` | Find the instance group behind each managed instance group |
+| `compute.instanceGroups.get` | Read the group's named ports and fingerprint |
+| `compute.instanceGroups.update` | Update the group's named ports |
+| `compute.zoneOperations.get` | Wait for the update to finish |
 
-Dry runs need only the discovery and read permissions. [GKE node pool listing](https://docs.cloud.google.com/kubernetes-engine/docs/reference/rest/v1/projects.locations.clusters.nodePools/list) · [Instance group managers](https://docs.cloud.google.com/compute/docs/reference/rest/v1/instanceGroupManagers/get) · [Instance groups](https://docs.cloud.google.com/compute/docs/reference/rest/v1/instanceGroups/get)
+Dry runs require only the permissions for discovery and reads. [List node pools](https://docs.cloud.google.com/kubernetes-engine/docs/reference/rest/v1/projects.locations.clusters.nodePools/list) · [Get an instance group manager](https://docs.cloud.google.com/compute/docs/reference/rest/v1/instanceGroupManagers/get) · [Get an instance group](https://docs.cloud.google.com/compute/docs/reference/rest/v1/instanceGroups/get)
 
-## Development
+## Development and releases
 
 ```sh
-make test      # Unit and Google HTTP contract tests, with the race detector
-make envtest   # Downloads etcd and kube-apiserver and tests the Service watch
-make lint      # Requires golangci-lint v2
+make test      # Run unit and Google API contract tests with the race detector
+make envtest   # Test Service watches and leader failover with a local Kubernetes API server
+make lint      # Run golangci-lint v2
 docker build -t kube-named-ports:local .
 ```
+
+To test the release locally, run `goreleaser release --snapshot` with Docker running. GoReleaser creates Linux and macOS archives for amd64 and arm64, writes SHA-256 checksums to `dist/`, and loads both Linux images into Docker. For example, on an arm64 machine, run `docker run --rm bpineau/kube-named-ports:snapshot-arm64 version`.
+
+Pushing a version tag such as `v1.2.3` runs the tests on the tagged commit, then publishes the archives and checksums to GitHub Releases and a multi-platform image to Docker Hub. Stable releases also update the `latest` image tag. A tag such as `v1.2.3-rc.1` publishes a GitHub prerelease and an image tagged with that version. The release workflow uses the repository's `DOCKER_TOKEN` secret for Docker Hub. [GitHub Releases](https://github.com/bpineau/kube-named-ports/releases) · [Docker Hub](https://hub.docker.com/r/bpineau/kube-named-ports)

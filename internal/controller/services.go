@@ -22,7 +22,7 @@ type GroupSyncer interface {
 	Sync(ctx context.Context, ports map[string]int64, refresh func(context.Context) (map[string]int64, error)) error
 }
 
-// Reconciler computes desired state from a synchronized Service cache.
+// Reconciler derives the desired named ports from the Service cache.
 type Reconciler struct {
 	Reader   client.Reader
 	Groups   GroupSyncer
@@ -42,12 +42,12 @@ func retryLimiter(interval time.Duration) workqueue.TypedRateLimiter[ctrl.Reques
 	if interval == 0 {
 		return nil // Let controller-runtime apply its default retry policy.
 	}
-	// One failing group retries the shared cluster key. Healthy groups still
-	// need their drift check within the configured interval.
+	// All groups share a queue key. Cap the retry delay so a failure in one
+	// group does not postpone drift checks for the others.
 	return workqueue.NewTypedWithMaxWaitRateLimiter(workqueue.DefaultTypedControllerRateLimiter[ctrl.Request](), interval)
 }
 
-// Reconcile enforces the active declarations, then schedules a cloud drift check.
+// Reconcile applies the active declarations and schedules the next drift check.
 func (r *Reconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result, error) {
 	ports, err := r.ports(ctx, ctrl.LoggerFrom(ctx))
 	if err != nil {
@@ -74,8 +74,8 @@ func (r *Reconciler) ports(ctx context.Context, log logr.Logger) (map[string]int
 	return desiredPorts(services.Items, log), nil
 }
 
-// SetupWithManager maps declarations from every namespace onto one workqueue key.
-// All Services contribute to the same replace-all Compute API request.
+// SetupWithManager queues a single cluster-wide request for Service changes.
+// Each Compute Engine update replaces the group's entire list of named ports.
 func (r *Reconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager) error {
 	if err := mgr.GetFieldIndexer().IndexField(ctx, &corev1.Service{}, declarationIndex, indexDeclaration); err != nil {
 		return fmt.Errorf("index annotated Services: %w", err)

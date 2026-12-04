@@ -29,9 +29,9 @@ func (g *Groups) syncGroup(ctx context.Context, raw string, ports map[string]int
 	if _, changed := mergePorts(group.NamedPorts, ports); !changed {
 		return nil
 	}
-	// Discovery and earlier zonal operations can take minutes. A Service may
-	// have released a name since then, and subsequent passes cannot undo a write
-	// to an unclaimed name. Check the Service cache before submitting an update.
+	// Discovery and earlier zonal operations can take minutes. Recheck the cache
+	// before writing because a Service may have released a name in the meantime.
+	// Later reconciliations leave unclaimed names alone.
 	latest, err := refresh(ctx)
 	if err != nil {
 		return err
@@ -55,8 +55,8 @@ func (g *Groups) syncGroup(ctx context.Context, raw string, ports map[string]int
 	return g.waitOperation(ctx, ref, op)
 }
 
-// Compute permits several port numbers for one name. Only replace entries
-// whose name is explicitly declared, retaining every other (name, port) pair.
+// Compute Engine allows several port numbers per name. Replace only the
+// declared names and preserve every other (name, port) pair.
 func mergePorts(current []*compute.NamedPort, desired map[string]int64) ([]*compute.NamedPort, bool) {
 	next := make([]*compute.NamedPort, 0, len(current)+len(desired))
 	seen := make(map[string]bool, len(desired))
@@ -88,9 +88,9 @@ func (g *Groups) waitOperation(ctx context.Context, ref groupRef, op *compute.Op
 	name := op.Name
 	if op.Status != "DONE" {
 		if name == "" {
-			return errors.New("received an unnamed Compute operation")
+			return errors.New("missing operation name in the Compute Engine response")
 		}
-		// wait may return immediately with RUNNING. Space successive long polls.
+		// The wait endpoint can return RUNNING immediately. Delay the next poll in that case.
 		err := wait.PollUntilContextCancel(ctx, time.Second, true, func(ctx context.Context) (bool, error) {
 			var err error
 			op, err = g.compute.ZoneOperations.Wait(ref.project, ref.zone, name).Context(ctx).Do()

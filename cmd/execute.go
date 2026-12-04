@@ -43,7 +43,7 @@ func Execute(ctx context.Context) error { return newCommand(run).ExecuteContext(
 func newCommand(start func(context.Context, options) error) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:           appName,
-		Short:         "Reconcile GKE instance group named ports from Service annotations",
+		Short:         "Manage named ports on GKE instance groups using Service annotations",
 		Args:          cobra.NoArgs,
 		Version:       version,
 		SilenceUsage:  true,
@@ -57,22 +57,22 @@ func newCommand(start func(context.Context, options) error) *cobra.Command {
 		},
 	}
 	f := cmd.PersistentFlags()
-	f.StringP("config", "c", "", "YAML configuration file")
+	f.StringP("config", "c", "", "Path to a YAML configuration file")
 	f.StringP("cluster", "n", "", "GKE cluster name (required)")
-	f.StringP("project", "j", "", "Google Cloud project (defaults to instance metadata)")
-	f.String("location", "", "GKE control plane region or zone (defaults to discovery)")
+	f.StringP("project", "j", "", "Google Cloud project ID (read from instance metadata if omitted)")
+	f.String("location", "", "Region or zone of the GKE control plane (discovered if omitted)")
 	f.StringP("zone", "z", "", "Alias for --location")
-	f.StringP("api-server", "s", "", "Kubernetes API server URL override")
-	f.StringP("kube-config", "k", "", "Kubeconfig file (defaults to standard Kubernetes client discovery)")
-	f.BoolP("dry-run", "d", false, "Log proposed named ports without writing to Compute")
+	f.StringP("api-server", "s", "", "Override the Kubernetes API server URL")
+	f.StringP("kube-config", "k", "", "Path to a kubeconfig file (uses standard Kubernetes loading rules if omitted)")
+	f.BoolP("dry-run", "d", false, "Log proposed named port changes without applying them")
 	f.IntP("healthcheck-port", "p", 0, "HTTP port for /health and /readyz (0 disables probes)")
-	f.IntP("resync-interval", "i", 900, "Seconds between cloud drift checks (0 disables periodic checks)")
-	f.Bool("leader-elect", false, "Coordinate replicas using a Kubernetes Lease")
-	f.String("leader-election-namespace", "", "Lease namespace (defaults to the Pod namespace)")
+	f.IntP("resync-interval", "i", 900, "Seconds between checks for changes in Compute Engine (0 disables periodic checks)")
+	f.Bool("leader-elect", false, "Elect a leader among replicas using a Kubernetes Lease")
+	f.String("leader-election-namespace", "", "Namespace for the leader election Lease (defaults to the Pod's namespace)")
 	f.String("metrics-bind-address", "0", "HTTP address for Prometheus metrics (0 disables metrics)")
 	f.StringP("log-level", "v", "debug", "Log level (trace, debug, info, warning, error, fatal, panic)")
 	f.StringP("log-output", "o", "stderr", "Log destination (stderr, stdout, syslog)")
-	f.StringP("log-server", "r", "", "UDP syslog host:port for --log-output=syslog")
+	f.StringP("log-server", "r", "", "Syslog server address (host:port) for UDP logging")
 	cmd.AddCommand(&cobra.Command{
 		Use:   "version",
 		Short: "Print the version",
@@ -119,7 +119,7 @@ func readOptions(flags *pflag.FlagSet) (options, error) {
 	if err := v.UnmarshalExact(&o); err != nil {
 		return o, fmt.Errorf("decode configuration: %w", err)
 	}
-	// KUBECONFIG outranks the YAML file and can name several paths. Leave
+	// KUBECONFIG takes precedence over the YAML file and can list multiple paths. Leave
 	// ExplicitPath empty so client-go merges them using its own loading rules.
 	if os.Getenv("KUBECONFIG") != "" && os.Getenv("KMP_KUBE_CONFIG") == "" && !flags.Changed("kube-config") {
 		o.Kubeconfig = ""
@@ -127,7 +127,7 @@ func readOptions(flags *pflag.FlagSet) (options, error) {
 	if o.Cluster == "" {
 		return o, errors.New("cluster name is required")
 	}
-	// Either spelling overrides both spellings in lower-priority sources.
+	// Resolve both aliases together so a lower-priority source cannot override either one.
 	if loc, zone := flags.Lookup("location"), flags.Lookup("zone"); loc.Changed || zone.Changed {
 		o.Location, o.Zone = loc.Value.String(), zone.Value.String()
 	} else if loc, zone := os.Getenv("KMP_LOCATION"), os.Getenv("KMP_ZONE"); loc != "" || zone != "" {
@@ -140,10 +140,10 @@ func readOptions(flags *pflag.FlagSet) (options, error) {
 		o.Location = o.Zone
 	}
 	if o.HealthPort < 0 || o.HealthPort > 65535 {
-		return o, errors.New("healthcheck-port must be in 0..65535")
+		return o, errors.New("healthcheck-port must be between 0 and 65535")
 	}
 	if o.ResyncInterval < 0 || int64(o.ResyncInterval) > math.MaxInt64/int64(time.Second) {
-		return o, errors.New("resync-interval is outside the supported duration range")
+		return o, errors.New("resync-interval must be a nonnegative number of seconds that fits in a Go duration")
 	}
 	return o, nil
 }
@@ -156,8 +156,8 @@ func bindOptions(v *viper.Viper, flags *pflag.FlagSet) error {
 			return
 		}
 		key := strings.Replace(f.Name, "log-", "log.", 1)
-		// Check the selected file or environment value before Viper introduces
-		// flag defaults and weak conversions (e.g. "" to false or 0.5 to 0).
+		// Validate the selected value before Viper applies flag defaults or converts
+		// an empty string to false or a fractional interval to zero.
 		value := v.Get(key)
 		if !f.Changed && (value != nil || slices.Contains(fileKeys, key)) {
 			switch f.Value.Type() {

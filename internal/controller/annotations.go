@@ -1,4 +1,4 @@
-// Package controller reconciles Service annotations into cluster-wide named ports.
+// Package controller collects named port declarations from Services across a cluster.
 package controller
 
 import (
@@ -37,7 +37,7 @@ func declaredPorts(annotations map[string]string) (map[string]int64, error) {
 	name, hasName := annotations[portName]
 	value, hasValue := annotations[portValue]
 	if hasName != hasValue {
-		return nil, errors.New("port-name and port-value must be specified together")
+		return nil, errors.New("set both port-name and port-value")
 	}
 	if hasName {
 		n, err := strconv.ParseInt(value, 10, 64)
@@ -51,7 +51,7 @@ func declaredPorts(annotations map[string]string) (map[string]int64, error) {
 			return nil, fmt.Errorf("invalid port name %q: %s", name, strings.Join(errs, ", "))
 		}
 		if n < 1 || n > 65535 {
-			return nil, fmt.Errorf("port %q is %d, outside 1..65535", name, n)
+			return nil, fmt.Errorf("port %q is %d, outside the range 1 to 65535", name, n)
 		}
 	}
 	return ports, nil
@@ -67,13 +67,13 @@ func desiredPorts(services []corev1.Service, log logr.Logger) map[string]int64 {
 		}
 		declared, err := declaredPorts(svc.Annotations)
 		if err != nil {
-			log.Error(err, "Ignoring invalid Service annotations", "service", client.ObjectKeyFromObject(svc))
+			log.Error(err, "Skipping Service with invalid port annotations", "service", client.ObjectKeyFromObject(svc))
 			continue
 		}
 		for name, port := range declared {
 			if prev, ok := ports[name]; ok && prev != port {
 				if !conflicts[name] {
-					log.Info("Leaving conflicting port unchanged", "name", name, "port", prev, "otherPort", port, "service", client.ObjectKeyFromObject(svc))
+					log.Info("Services declare different numbers for the same port name", "name", name, "port", prev, "otherPort", port, "service", client.ObjectKeyFromObject(svc))
 					conflicts[name] = true
 				}
 			} else {

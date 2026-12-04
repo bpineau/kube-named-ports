@@ -10,9 +10,20 @@ builds:
 
 dockers_v2:
   - dockerfile: Dockerfile.goreleaser
+    extra_files: [LICENSE]
     images: [bpineau/kube-named-ports]
-    tags: ["{{ .Tag }}", latest]
+    tags:
+      - '{{ if .IsSnapshot }}snapshot{{ else }}{{ .Tag }}{{ end }}'
+      - '{{ if and (not .IsSnapshot) (not .Prerelease) }}latest{{ end }}'
     platforms: [linux/amd64, linux/arm64]
+    labels:
+      org.opencontainers.image.source: https://github.com/bpineau/kube-named-ports
+      org.opencontainers.image.revision: '{{ .FullCommit }}'
+      org.opencontainers.image.version: '{{ .Version }}'
+      org.opencontainers.image.licenses: Apache-2.0
+
+release:
+  prerelease: auto
 
 changelog:
   filters:

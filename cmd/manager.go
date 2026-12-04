@@ -44,7 +44,7 @@ func run(ctx context.Context, o options) error {
 	}
 	mgr, err := ctrl.NewManager(config, o.managerOptions())
 	if err != nil {
-		return fmt.Errorf("create manager: %w", err)
+		return fmt.Errorf("create controller manager: %w", err)
 	}
 	if err := setupManager(ctx, mgr, time.Duration(o.ResyncInterval)*time.Second, groups); err != nil {
 		return err
@@ -81,7 +81,7 @@ func setupManager(ctx context.Context, mgr ctrl.Manager, interval time.Duration,
 	}
 	if err := mgr.AddReadyzCheck("services", func(_ *http.Request) error {
 		if !informer.HasSynced() {
-			return errors.New("waiting for Service cache sync")
+			return errors.New("waiting for the Service cache to synchronize")
 		}
 		return nil
 	}); err != nil {

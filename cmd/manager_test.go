@@ -32,7 +32,7 @@ func (ch updates) Sync(ctx context.Context, ports map[string]int64, _ func(conte
 	}
 }
 
-// Exercise the shipped RBAC, Lease, informer, cache and manager shutdown.
+// Run both replicas with the RBAC rules from the deployment manifest.
 func TestManagerWatchesServices(t *testing.T) {
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
 		t.Skip("set KUBEBUILDER_ASSETS to run with a local API server")
@@ -90,7 +90,7 @@ func TestManagerWatchesServices(t *testing.T) {
 			select {
 			case ports, active := <-ch:
 				if !active {
-					t.Fatal("manager stopped before reporting expected ports")
+					t.Fatal("manager stopped before reporting the expected ports")
 				}
 				if maps.Equal(ports, want) {
 					return
@@ -165,7 +165,7 @@ func TestManagerWatchesServices(t *testing.T) {
 func startReplica(t *testing.T, ctx context.Context, cfg *rest.Config, opts options) (updates, context.CancelFunc) {
 	t.Helper()
 	managerOptions := opts.managerOptions()
-	// Production replicas have separate processes and metric registries.
+	// Deployed replicas run in separate processes, each with its own metrics registry.
 	managerOptions.Controller.SkipNameValidation = new(true)
 	managerOptions.LeaseDuration = new(4 * time.Second)
 	managerOptions.RenewDeadline = new(2 * time.Second)

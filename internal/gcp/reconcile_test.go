@@ -60,6 +60,6 @@ func TestServiceDeletedDuringZonalOperation(t *testing.T) {
 		}
 	}
 	if !deleted.Load() || !readSecond.Load() {
-		t.Fatal("expected to delete the Service during the first operation and then inspect the second group")
+		t.Fatal("expected the Service to be deleted during the first operation and the second group to be read afterward")
 	}
 }

@@ -114,7 +114,7 @@ func TestSyncAgainstGoogleAPI(t *testing.T) {
 			err := sync()
 			if mode == "conflict" {
 				if err == nil {
-					t.Fatal("precondition failure must trigger a new reconciliation")
+					t.Fatal("expected a failed precondition to trigger another reconciliation")
 				}
 				err = sync()
 			}
@@ -189,7 +189,7 @@ func TestOneUnavailableGroupDoesNotBlockAnotherZone(t *testing.T) {
 	g.location = "us-central1"
 	err := syncPorts(t, g, map[string]int64{"web": 80})
 	if err == nil || !strings.Contains(err.Error(), "404") || !updated {
-		t.Fatalf("error %v, updated group in second zone %t", err, updated)
+		t.Fatalf("got error %v, group in second zone updated: %t", err, updated)
 	}
 }
 

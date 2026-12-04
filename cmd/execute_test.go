@@ -29,10 +29,10 @@ func TestConfigurationPrecedence(t *testing.T) {
 
 func TestCommandRejectsInvalidConfig(t *testing.T) {
 	for _, args := range [][]string{{"--config", filepath.Join(t.TempDir(), "missing")}, {"--cluster=x", "--resync-interval=-1"}, {"--cluster=x", "--healthcheck-port=65536"}, {"--cluster=x", "--location=a", "--zone=b"}, {"unexpected"}} {
-		cmd := newCommand(func(context.Context, options) error { t.Fatal("started manager with invalid settings"); return nil })
+		cmd := newCommand(func(context.Context, options) error { t.Fatal("started the manager with invalid settings"); return nil })
 		cmd.SetArgs(args)
 		if err := cmd.Execute(); err == nil {
-			t.Errorf("accepted %v", args)
+			t.Errorf("command accepted invalid arguments %v", args)
 		}
 	}
 }
@@ -127,7 +127,7 @@ func TestLocationAliasUsesHighestPrecedence(t *testing.T) {
 			})
 			cmd.SetArgs(append([]string{"--config", path}, tc.flags...))
 			if err := cmd.Execute(); (err != nil) != tc.wantErr {
-				t.Fatalf("execute error = %v", err)
+				t.Fatalf("command returned %v", err)
 			}
 		})
 	}
@@ -146,7 +146,7 @@ func TestRejectLossyConfigurationValues(t *testing.T) {
 			})
 			cmd.SetArgs([]string{"--config", path})
 			if err := cmd.Execute(); err == nil {
-				t.Fatal("expected invalid configuration to fail")
+				t.Fatal("command accepted an invalid configuration")
 			}
 		})
 	}

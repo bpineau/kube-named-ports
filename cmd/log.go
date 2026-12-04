@@ -15,7 +15,7 @@ import (
 
 type logOptions struct{ Level, Output, Server string }
 
-// Syslog's most verbose priority is DEBUG, including trace records.
+// Syslog has no trace level, so trace messages use DEBUG priority.
 type syslogOutput struct{ zerolog.LevelWriter }
 
 func (w syslogOutput) WriteLevel(level zerolog.Level, p []byte) (int, error) {
@@ -41,7 +41,7 @@ func (o logOptions) logger() (logr.Logger, io.Closer, error) {
 		output = os.Stderr
 	case "syslog":
 		if o.Server == "" {
-			return logr.Logger{}, nil, errors.New("log-server is required for syslog")
+			return logr.Logger{}, nil, errors.New("specify log-server when using syslog")
 		}
 		w, err := syslog.Dial("udp", o.Server, syslog.LOG_USER, appName)
 		if err != nil {
