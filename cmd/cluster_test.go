@@ -10,21 +10,24 @@ import (
 	"testing"
 )
 
-func serveClusterMetadata(t *testing.T, missing string) {
-	t.Helper()
-	fields := map[string]string{
+func clusterMetadata() map[string]string {
+	return map[string]string{
 		"project/project-id":                   "project-a",
 		"project/numeric-project-id":           "123456",
 		"instance/attributes/cluster-name":     "example",
 		"instance/attributes/cluster-location": "us-west1",
 	}
+}
+
+func serveClusterMetadata(t *testing.T, fields map[string]string) {
+	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Metadata-Flavor") != "Google" {
 			t.Error("missing Google metadata header")
 		}
 		key := strings.TrimPrefix(r.URL.Path, "/computeMetadata/v1/")
 		value, ok := fields[key]
-		if !ok || key == missing {
+		if !ok {
 			http.NotFound(w, r)
 			return
 		}
@@ -35,7 +38,7 @@ func serveClusterMetadata(t *testing.T, missing string) {
 }
 
 func TestResolvePodCluster(t *testing.T) {
-	serveClusterMetadata(t, "")
+	serveClusterMetadata(t, clusterMetadata())
 	for _, tc := range []struct{ project, want string }{{"", "project-a"}, {"project-a", "project-a"}, {"123456", "123456"}} {
 		o := options{Project: tc.project, Cluster: "example"}
 		if err := o.resolvePodCluster(t.Context()); err != nil {
@@ -57,11 +60,15 @@ func TestPodCredentialsRejectUnverifiedTargetsBeforeGoogleClientsStart(t *testin
 		{name: "wrong project", project: "another", location: "us-west1", cluster: "example", want: "does not match"},
 		{name: "wrong cluster", project: "project-a", location: "us-west1", cluster: "another", want: "does not match"},
 		{name: "wrong location", project: "project-a", location: "us-west1-a", cluster: "example", want: "does not match"},
-		{name: "unavailable identity", project: "project-a", cluster: "example", missing: "instance/attributes/cluster-name", want: "cluster-name"},
+		{name: "missing project", cluster: "example", missing: "project/project-id", want: "project/project-id"},
+		{name: "missing cluster name", project: "project-a", cluster: "example", missing: "instance/attributes/cluster-name", want: "cluster-name"},
+		{name: "missing location", cluster: "example", missing: "instance/attributes/cluster-location", want: "cluster-location"},
 		{name: "external kubeconfig", project: "project-a", location: "us-west1-a", cluster: "another", external: true, want: "initialize GKE client"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			serveClusterMetadata(t, tc.missing)
+			fields := clusterMetadata()
+			delete(fields, tc.missing)
+			serveClusterMetadata(t, fields)
 			dir := t.TempDir()
 			t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", filepath.Join(dir, "missing-adc.json"))
 			body := `apiVersion: v1
@@ -90,5 +97,19 @@ users:
 				t.Fatalf("startup error = %v, want %q", err, tc.want)
 			}
 		})
+	}
+}
+
+func TestRejectBlankClusterMetadata(t *testing.T) {
+	fields := clusterMetadata()
+	fields["instance/attributes/cluster-location"] = " \n"
+	serveClusterMetadata(t, fields)
+	o := options{Cluster: "example"}
+	err := o.resolvePodCluster(t.Context())
+	if err == nil || !strings.Contains(err.Error(), "cluster-location") {
+		t.Fatalf("blank location returned %v", err)
+	}
+	if o.Project != "" || o.Location != "" {
+		t.Errorf("accepted a partial cluster identity: project %q, location %q", o.Project, o.Location)
 	}
 }

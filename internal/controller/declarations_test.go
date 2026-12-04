@@ -9,6 +9,7 @@ import (
 
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 func TestPortMapFollowsAllocatedNodePorts(t *testing.T) {
@@ -34,6 +35,25 @@ func TestPortMapFollowsAllocatedNodePorts(t *testing.T) {
 	if got := desiredPorts([]corev1.Service{*svc}, logr.Discard()); !maps.Equal(got, map[string]int64{"web": 32000, "metrics": 31090}) {
 		t.Errorf("explicit port did not override the reference: %v", got)
 	}
+}
+
+func TestTerminatingServiceReleasesConflictingPorts(t *testing.T) {
+	first := service("first", map[string]string{portMap: `{"web":80,"tls":443}`})
+	second := service("second", map[string]string{portMap: `{"web":80}`})
+	third := service("third", map[string]string{portMap: `{"web":8080,"metrics":9090}`})
+	check := func(want map[string]int64) {
+		t.Helper()
+		// The cache can list the dissenting Service before, between, or after the others.
+		for _, order := range [][]corev1.Service{{*third, *first, *second}, {*first, *third, *second}, {*first, *second, *third}} {
+			if got := desiredPorts(order, logr.Discard()); !maps.Equal(got, want) {
+				t.Errorf("first Service %s, last Service %s: ports = %v, want %v", order[0].Name, order[2].Name, got, want)
+			}
+		}
+	}
+	check(map[string]int64{"tls": 443, "metrics": 9090})
+	now := metav1.Now()
+	third.DeletionTimestamp = &now
+	check(map[string]int64{"tls": 443, "web": 80})
 }
 
 func TestConflictIdentifiesBothServicesAndPortNumbers(t *testing.T) {

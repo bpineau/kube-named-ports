@@ -160,10 +160,36 @@ func TestUnsafeDiscoveryStopsBeforeCompute(t *testing.T) {
 }
 
 func TestRejectMalformedGroupURL(t *testing.T) {
-	for _, raw := range []string{"", "bad", "/projects/p/regions/r/instanceGroups/g", "/projects//zones/z/instanceGroups/g", "/projects/p/zones/z/instances/g", "/projects/p/zones/z/instanceGroups/.."} {
+	for _, raw := range []string{"", "bad", "%zz", "/projects/p/regions/r/instanceGroups/g", "/projects//zones/z/instanceGroups/g", "/projects/p/zones/z/instances/g", "/projects/p/zones/z/instanceGroups/.."} {
 		if _, err := parseGroupRef(raw); err == nil {
 			t.Errorf("accepted %q", raw)
 		}
+	}
+}
+
+func TestInvalidBackingGroupStopsSync(t *testing.T) {
+	for _, tc := range []struct{ name, target, wantErr string }{
+		{"missing instance group", "", "invalid zonal Compute resource"},
+		{"regional resource", "/projects/test/regions/us-central1/instanceGroups/backing", "invalid zonal Compute resource"},
+		{"manager returned as its own group", managerPath, "expected an instance group URL"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := testGroups(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.Method + " " + r.URL.Path {
+				case "GET " + poolList:
+					_, _ = fmt.Fprintf(w, `{"nodePools":[{"instanceGroupUrls":[%q]}]}`, managerPath)
+				case "GET " + managerPath:
+					_, _ = fmt.Fprintf(w, `{"instanceGroup":%q}`, tc.target)
+				default:
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+					http.NotFound(w, r)
+				}
+			})
+			g.location = "us-central1"
+			if err := syncPorts(t, g, map[string]int64{"web": 80}); err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("sync with backing group %q returned %v, want %q", tc.target, err, tc.wantErr)
+			}
+		})
 	}
 }
 

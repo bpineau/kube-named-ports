@@ -87,28 +87,29 @@ func (r *Reconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager) err
 		}
 		return []ctrl.Request{{NamespacedName: client.ObjectKey{Name: "cluster"}}}
 	})
-	changes := predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
-		for _, key := range [...]string{portMap, portName, portValue} {
-			old, had := e.ObjectOld.GetAnnotations()[key]
-			newValue, has := e.ObjectNew.GetAnnotations()[key]
-			if had != has || old != newValue {
-				return true
-			}
-		}
-		if e.ObjectOld.GetDeletionTimestamp().IsZero() != e.ObjectNew.GetDeletionTimestamp().IsZero() {
-			return true
-		}
-		if _, ok := e.ObjectNew.GetAnnotations()[portMap]; !ok {
-			return false
-		}
-		oldPorts := e.ObjectOld.(*corev1.Service).Spec.Ports
-		newPorts := e.ObjectNew.(*corev1.Service).Spec.Ports
-		return !slices.EqualFunc(oldPorts, newPorts, func(a, b corev1.ServicePort) bool {
-			return a.Name == b.Name && a.NodePort == b.NodePort
-		})
-	}}
 	return ctrl.NewControllerManagedBy(mgr).Named("named_ports").
 		WithOptions(controller.Options{RateLimiter: retryLimiter(r.Interval)}).
-		Watches(&corev1.Service{}, enqueue, builder.WithPredicates(changes)).
+		Watches(&corev1.Service{}, enqueue, builder.WithPredicates(predicate.Funcs{UpdateFunc: serviceUpdated})).
 		Complete(r)
+}
+
+func serviceUpdated(e event.UpdateEvent) bool {
+	for _, key := range [...]string{portMap, portName, portValue} {
+		old, had := e.ObjectOld.GetAnnotations()[key]
+		newValue, has := e.ObjectNew.GetAnnotations()[key]
+		if had != has || old != newValue {
+			return true
+		}
+	}
+	if e.ObjectOld.GetDeletionTimestamp().IsZero() != e.ObjectNew.GetDeletionTimestamp().IsZero() {
+		return true
+	}
+	if _, ok := e.ObjectNew.GetAnnotations()[portMap]; !ok {
+		return false
+	}
+	oldPorts := e.ObjectOld.(*corev1.Service).Spec.Ports
+	newPorts := e.ObjectNew.(*corev1.Service).Spec.Ports
+	return !slices.EqualFunc(oldPorts, newPorts, func(a, b corev1.ServicePort) bool {
+		return a.Name == b.Name && a.NodePort == b.NodePort
+	})
 }

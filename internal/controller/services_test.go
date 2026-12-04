@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"testing"
 	"time"
@@ -9,7 +10,10 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 )
 
 func service(name string, annotations map[string]string) *corev1.Service {
@@ -19,12 +23,81 @@ func service(name string, annotations map[string]string) *corev1.Service {
 type recordSync struct {
 	ports map[string]int64
 	calls int
+	err   error
 }
 
 func (s *recordSync) Sync(_ context.Context, ports map[string]int64, _ func(context.Context) (map[string]int64, error)) error {
 	s.ports = maps.Clone(ports)
 	s.calls++
-	return nil
+	return s.err
+}
+
+func TestReconcileRetriesAfterCacheAndCloudErrors(t *testing.T) {
+	cacheErr := errors.New("Service cache unavailable")
+	cloudErr := errors.New("instance group unavailable")
+	svc := service("web", map[string]string{portMap: `{"web":80}`})
+	listErr := cacheErr
+	c := fake.NewClientBuilder().WithObjects(svc).
+		WithIndex(&corev1.Service{}, declarationIndex, indexDeclaration).
+		WithInterceptorFuncs(interceptor.Funcs{
+			List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+				if listErr != nil {
+					return listErr
+				}
+				return c.List(ctx, list, opts...)
+			},
+		}).Build()
+	syncer := &recordSync{err: cloudErr}
+	r := Reconciler{Reader: c, Groups: syncer, Interval: time.Minute}
+	check := func(wantErr error, wantDelay time.Duration, wantCalls int) {
+		t.Helper()
+		result, err := r.Reconcile(t.Context(), ctrl.Request{})
+		if !errors.Is(err, wantErr) || result.RequeueAfter != wantDelay || syncer.calls != wantCalls {
+			t.Fatalf("reconcile returned %v, %v after %d cloud calls; want delay %v, error %v and %d calls", result, err, syncer.calls, wantDelay, wantErr, wantCalls)
+		}
+	}
+	check(cacheErr, 0, 0)
+	listErr = nil
+	check(cloudErr, 0, 1)
+	syncer.err = nil
+	check(nil, time.Minute, 2)
+}
+
+func TestServiceUpdatesAffectingDeclarations(t *testing.T) {
+	base := service("gateway", map[string]string{portMap: `{"web":"http"}`})
+	base.Spec.Ports = []corev1.ServicePort{{Name: "http", Port: 80, NodePort: 31080}}
+	now := metav1.Now()
+	for _, tc := range []struct {
+		name string
+		edit func(*corev1.Service)
+		want bool
+	}{
+		{"unrelated annotation", func(s *corev1.Service) { s.Annotations["example.com/owner"] = "ops" }, false},
+		{"Service port number", func(s *corev1.Service) { s.Spec.Ports[0].Port++ }, false},
+		{"last declaration removed", func(s *corev1.Service) { s.Annotations = nil }, true},
+		{"port map changed", func(s *corev1.Service) { s.Annotations[portMap] = `{"tls":443}` }, true},
+		{"empty port name added", func(s *corev1.Service) { s.Annotations[portName] = "" }, true},
+		{"port value added", func(s *corev1.Service) { s.Annotations[portValue] = "443" }, true},
+		{"Service starts terminating", func(s *corev1.Service) { s.DeletionTimestamp = &now }, true},
+		{"referenced port renamed", func(s *corev1.Service) { s.Spec.Ports[0].Name = "https" }, true},
+		{"referenced port removed", func(s *corev1.Service) { s.Spec.Ports = nil }, true},
+		{"NodePort reassigned", func(s *corev1.Service) { s.Spec.Ports[0].NodePort++ }, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			next := base.DeepCopy()
+			tc.edit(next)
+			if got := serviceUpdated(event.UpdateEvent{ObjectOld: base, ObjectNew: next}); got != tc.want {
+				t.Errorf("update accepted = %t, want %t", got, tc.want)
+			}
+		})
+	}
+	old := base.DeepCopy()
+	old.Annotations = map[string]string{portName: "web", portValue: "80"}
+	next := old.DeepCopy()
+	next.Spec.Ports[0].NodePort++
+	if serviceUpdated(event.UpdateEvent{ObjectOld: old, ObjectNew: next}) {
+		t.Error("a NodePort change triggered reconciliation of a fixed port declaration")
+	}
 }
 
 func TestReconcileUsesCurrentDeclarations(t *testing.T) {
@@ -63,6 +136,7 @@ func TestInvalidAnnotations(t *testing.T) {
 		{portMap: "null"}, {portMap: "{"}, {portName: "web"}, {portValue: "80"},
 		{portName: "Web", portValue: "80"}, {portName: "1web", portValue: "80"}, {portName: "web-", portValue: "80"},
 		{portName: "web", portValue: "0"}, {portMap: `{"web":65536}`}, {portMap: `{"http":1.5}`},
+		{portName: "web", portValue: "http"}, {portMap: `{"web":""}`},
 	} {
 		if _, err := declaredPorts(service("invalid", annotations)); err == nil {
 			t.Errorf("accepted %v", annotations)
