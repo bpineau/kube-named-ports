@@ -53,7 +53,7 @@ func runManager(ctx context.Context, config *rest.Config, o options, groups cont
 	}
 	mgr, err := ctrl.NewManager(config, ctrl.Options{
 		HealthProbeBindAddress:  probes,
-		LivenessEndpointName:    "health",
+		LivenessEndpointName:    "/health",
 		LeaderElection:          o.LeaderElect,
 		LeaderElectionID:        "kube-named-ports.io",
 		LeaderElectionNamespace: o.LeaderNamespace,

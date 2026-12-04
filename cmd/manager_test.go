@@ -5,6 +5,8 @@ import (
 	"errors"
 	"io"
 	"maps"
+	"net"
+	"net/http"
 	"os"
 	"testing"
 	"time"
@@ -71,7 +73,15 @@ func TestManagerWatchesServices(t *testing.T) {
 	}
 	controllerConfig := rest.CopyConfig(cfg)
 	controllerConfig.Impersonate.UserName = "system:serviceaccount:kube-named-ports:kube-named-ports"
-	opts := options{MetricsAddress: "0", LeaderElect: true, LeaderNamespace: "kube-named-ports"}
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := listener.Addr().(*net.TCPAddr)
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	opts := options{HealthPort: addr.Port, MetricsAddress: "0", LeaderElect: true, LeaderNamespace: "kube-named-ports"}
 	ch := make(updates, 10)
 	done := make(chan error, 1)
 	go func() { done <- runManager(ctx, controllerConfig, opts, ch) }()
@@ -116,6 +126,20 @@ func TestManagerWatchesServices(t *testing.T) {
 	}
 	base := create("base", `{"http":80}`)
 	await(map[string]int64{"http": 80})
+	for _, path := range []string{"/health", "/readyz"} {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr.String()+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("%s returned %s", path, resp.Status)
+		}
+	}
 	extra := create("extra", `{"tls":443}`)
 	await(map[string]int64{"http": 80, "tls": 443})
 	base.Annotations = nil
