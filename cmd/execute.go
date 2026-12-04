@@ -26,14 +26,15 @@ type options struct {
 	Project         string
 	Location        string
 	Zone            string
-	APIServer       string `mapstructure:"api-server"`
-	Kubeconfig      string `mapstructure:"kube-config"`
-	DryRun          bool   `mapstructure:"dry-run"`
-	HealthPort      int    `mapstructure:"healthcheck-port"`
-	ResyncInterval  int    `mapstructure:"resync-interval"`
-	LeaderElect     bool   `mapstructure:"leader-elect"`
-	LeaderNamespace string `mapstructure:"leader-election-namespace"`
-	MetricsAddress  string `mapstructure:"metrics-bind-address"`
+	APIServer       string   `mapstructure:"api-server"`
+	Kubeconfig      string   `mapstructure:"kube-config"`
+	DryRun          bool     `mapstructure:"dry-run"`
+	HealthPort      int      `mapstructure:"healthcheck-port"`
+	ResyncInterval  int      `mapstructure:"resync-interval"`
+	LeaderElect     bool     `mapstructure:"leader-elect"`
+	WatchNamespaces []string `mapstructure:"watch-namespaces"`
+	LeaderNamespace string   `mapstructure:"leader-election-namespace"`
+	MetricsAddress  string   `mapstructure:"metrics-bind-address"`
 	Log             logOptions
 }
 
@@ -67,6 +68,7 @@ func newCommand(start func(context.Context, options) error) *cobra.Command {
 	f.BoolP("dry-run", "d", false, "Log proposed named port changes without applying them")
 	f.IntP("healthcheck-port", "p", 0, "HTTP port for /health and /readyz (0 disables probes)")
 	f.IntP("resync-interval", "i", 900, "Seconds between checks for changes in Compute Engine (0 disables periodic checks)")
+	f.StringSlice("watch-namespaces", nil, "Namespaces allowed to declare named ports (comma-separated or repeated, defaults to all namespaces)")
 	f.Bool("leader-elect", false, "Elect a leader among replicas using a Kubernetes Lease")
 	f.String("leader-election-namespace", "", "Namespace for the leader election Lease (defaults to the Pod's namespace)")
 	f.String("metrics-bind-address", "0", "HTTP address for Prometheus metrics (0 disables metrics)")
@@ -111,6 +113,9 @@ func readOptions(flags *pflag.FlagSet) (options, error) {
 		if flags.Changed("config") || !errors.As(err, &missing) {
 			return options{}, fmt.Errorf("read configuration: %w", err)
 		}
+	}
+	if err := bindWatchNamespaces(v, flags); err != nil {
+		return options{}, err
 	}
 	if err := bindOptions(v, flags); err != nil {
 		return options{}, err

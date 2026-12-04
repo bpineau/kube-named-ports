@@ -2,11 +2,11 @@
 
 [![CI](https://github.com/bpineau/kube-named-ports/actions/workflows/ci.yml/badge.svg)](https://github.com/bpineau/kube-named-ports/actions/workflows/ci.yml)
 
-Use Kubernetes Service annotations to manage Compute Engine named ports on a GKE cluster. The controller watches Services in every namespace and applies their declarations to each node pool's instance groups, including groups in different zones.
+Use Kubernetes Service annotations to manage Compute Engine named ports on a GKE cluster. By default, the controller watches Services in every namespace. It applies their declarations to each node pool's instance groups, including groups in different zones.
 
 ## Declare a named port
 
-Annotate a Service with the name and port number that the load balancer should use to reach the backend on a node. For a NodePort Service, use the allocated `nodePort`. The controller reads the annotations independently of the Service's `port` and `targetPort`.
+Annotate a Service with the named port that the load balancer should use to reach the backend on a node. To follow the NodePort that Kubernetes allocates, reference the Service port by name. In this example, the Compute Engine port named `web` follows the `nodePort` allocated to the Service port named `http`.
 
 ```yaml
 apiVersion: v1
@@ -14,31 +14,30 @@ kind: Service
 metadata:
   name: web
   annotations:
-    kube-named-ports.io/port-name: "web"
-    kube-named-ports.io/port-value: "30080"
+    kube-named-ports.io/port-map: '{"web":"http"}'
 spec:
   type: NodePort
   selector:
     app: web
   ports:
-    - port: 80
+    - name: http
+      port: 80
       targetPort: 8080
-      nodePort: 30080
 ```
 
-To declare several named ports on one Service, put a JSON object in the `port-map` annotation.
+The controller follows changes to the allocated NodePort. A missing Service port or a port with no allocated NodePort makes the declaration invalid. Each JSON string is a Service port name and each JSON number is a literal port number. A single map can contain both. [Kubernetes NodePort Services](https://kubernetes.io/docs/concepts/services-networking/service/#type-nodeport)
 
 ```yaml
 metadata:
   annotations:
-    kube-named-ports.io/port-map: '{"web":30080,"tls":30443}'
+    kube-named-ports.io/port-map: '{"web":"http","tls":30443}'
 ```
 
-Port names must be lowercase RFC 1035 labels, 1 to 63 characters long. Port numbers must be between 1 and 65535. Each name can appear only once in the JSON object. If a Service declares the same name in both formats, the `port-name` and `port-value` pair takes precedence. [Compute Engine named port fields](https://docs.cloud.google.com/compute/docs/reference/rest/v1/instanceGroups/setNamedPorts)
+Port names must be lowercase RFC 1035 labels, 1 to 63 characters long. Port numbers must be between 1 and 65535. Each name can appear only once in the JSON object. For a single fixed port, you can also set `kube-named-ports.io/port-name: "web"` and `kube-named-ports.io/port-value: "30080"`. This pair takes precedence over a map entry with the same name. [Compute Engine named port fields](https://docs.cloud.google.com/compute/docs/reference/rest/v1/instanceGroups/setNamedPorts)
 
-The controller logs invalid declarations and skips the affected Service. If two Services assign different numbers to the same name, the controller logs the conflict and continues to manage the other names.
+The controller logs invalid declarations and skips the affected Service. If two Services assign different numbers to the same name, the log entry identifies both Services by namespace and name and shows the number each declared. The controller continues to manage the other named ports.
 
-A declaration replaces all port numbers for that name on each instance group. Other names keep all of their existing port numbers. Removing an annotation or deleting a Service leaves the last value in Compute Engine and stops the controller from managing it, unless another Service still declares the name. Anyone who can annotate a Service can therefore change load balancer backends across the cluster. [Multiple port numbers for a named port](https://docs.cloud.google.com/compute/docs/instance-groups/adding-an-instance-group-to-a-load-balancer#multiple_port_numbers_for_a_named_port)
+A declaration replaces all port numbers for that name on each instance group. Other names keep all of their existing port numbers. Removing an annotation or deleting a Service leaves the last value in Compute Engine and stops the controller from managing it, unless another Service still declares the name. Anyone who can annotate a Service in a watched namespace can therefore change load balancer backends across the cluster. [Multiple port numbers for a named port](https://docs.cloud.google.com/compute/docs/instance-groups/adding-an-instance-group-to-a-load-balancer#multiple_port_numbers_for_a_named_port)
 
 ## Run locally
 
@@ -49,7 +48,7 @@ make build
 ./kube-named-ports --cluster=example --project=example-project --location=us-central1 --dry-run
 ```
 
-Set `--location` to the region or zone of the GKE control plane. The `--zone` flag is an alias. If you omit the location, the controller searches the project for a cluster with that name. If several clusters match, specify the location. On GKE, the controller can read the project ID from the metadata server. For Kubernetes credentials, it uses the standard kubeconfig loading rules, including `KUBECONFIG`. [GKE cluster discovery](https://docs.cloud.google.com/kubernetes-engine/docs/reference/rest/v1/projects.locations.clusters/list)
+Set `--location` to the region or zone of the GKE control plane. The `--zone` flag is an alias. When running with an external kubeconfig, the controller searches the project for a cluster with that name if you omit the location. If several clusters match, specify the location. On GKE, the controller can read the project ID from the metadata server. For Kubernetes credentials, it uses the standard kubeconfig loading rules, including `KUBECONFIG`. [GKE cluster discovery](https://docs.cloud.google.com/kubernetes-engine/docs/reference/rest/v1/projects.locations.clusters/list)
 
 Changes to Service declarations trigger reconciliation. As long as at least one named port is active, the controller also checks for new node pools and changes in Compute Engine every 900 seconds by default. Set `--resync-interval=0` to disable periodic checks. The controller retries API errors with backoff.
 
@@ -65,13 +64,15 @@ For example, set `KMP_RESYNC_INTERVAL=60` to check every minute or `KMP_LOG_DOT_
 
 In the example Deployment, replace `kube-named-ports:local` with an image the cluster can pull and set `--cluster` to your cluster's name. You can also build the Dockerfile from this checkout and push the image to your own registry. [Deployment manifest](deploy/controller.yaml)
 
+When using its mounted Kubernetes ServiceAccount token, the controller reads the cluster name, control plane location, and project from the GKE metadata server at startup. It fills in an omitted project or location and checks every explicitly configured value, including a project given by number. If metadata is unavailable or the target differs, startup fails, including in dry-run mode. With external kubeconfig credentials, select the context that corresponds to the GKE target. [GKE metadata endpoints](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/workload-identity#metadata_server)
+
 The manifest creates a ServiceAccount and grants it permission to watch Services and participate in leader election using a Kubernetes Lease. The liveness probe uses `/health`. The readiness probe uses `/readyz` and succeeds once the Service cache has synchronized. To expose Prometheus metrics, set `--metrics-bind-address`.
 
 Enable the Kubernetes Engine and Compute Engine APIs. Use Workload Identity Federation for GKE to grant the Deployment's ServiceAccount access to the target project. The controller uses the following Google Cloud permissions. [Authenticate GKE workloads](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/workload-identity)
 
 | Permission | Purpose |
 | --- | --- |
-| `container.clusters.list` | Find the cluster when `--location` is omitted |
+| `container.clusters.list` | Find the cluster when neither configuration nor Pod metadata supplies a location |
 | `container.clusters.get` | List the cluster's node pools |
 | `compute.instanceGroupManagers.get` | Find the instance group behind each managed instance group |
 | `compute.instanceGroups.get` | Read the group's named ports and fingerprint |
@@ -79,6 +80,14 @@ Enable the Kubernetes Engine and Compute Engine APIs. Use Workload Identity Fede
 | `compute.zoneOperations.get` | Wait for the update to finish |
 
 Dry runs require only the permissions for discovery and reads. [List node pools](https://docs.cloud.google.com/kubernetes-engine/docs/reference/rest/v1/projects.locations.clusters.nodePools/list) · [Get an instance group manager](https://docs.cloud.google.com/compute/docs/reference/rest/v1/instanceGroupManagers/get) · [Get an instance group](https://docs.cloud.google.com/compute/docs/reference/rest/v1/instanceGroups/get)
+
+### Restrict which namespaces can declare ports
+
+The release archives include both deployment examples. For a fresh, namespace-scoped installation, customize the image and cluster as above and apply `kubectl apply -k examples/restricted`. The example watches only `default`. It grants the controller's ServiceAccount permission to list and watch Services there through a RoleBinding. Leader election still uses a Lease in the controller's own namespace. [Restricted deployment](examples/restricted/kustomization.yaml) · [Service reader binding](examples/restricted/service-reader.yaml)
+
+To watch several namespaces, set `--watch-namespaces=apps,platform` and create the Service reader RoleBinding in each of those namespaces. The flag can also be repeated. In YAML, use `watch-namespaces: [apps, platform]`, or set `KMP_WATCH_NAMESPACES=apps,platform`. Omit the option for cluster-wide access. An explicitly empty list is invalid.
+
+When switching an existing cluster-wide installation, apply the scoped configuration and remove the old `ClusterRoleBinding` named `kube-named-ports`. Applying the overlay alone leaves that previous grant in place. Ports previously managed on behalf of an excluded namespace keep their last values in Compute Engine unless another watched Service declares them. [Kubernetes RoleBinding scope](https://kubernetes.io/docs/reference/access-authn-authz/rbac/#rolebinding-and-clusterrolebinding)
 
 ## Development and releases
 

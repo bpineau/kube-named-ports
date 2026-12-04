@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -94,7 +95,17 @@ func (r *Reconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager) err
 				return true
 			}
 		}
-		return e.ObjectOld.GetDeletionTimestamp().IsZero() != e.ObjectNew.GetDeletionTimestamp().IsZero()
+		if e.ObjectOld.GetDeletionTimestamp().IsZero() != e.ObjectNew.GetDeletionTimestamp().IsZero() {
+			return true
+		}
+		if _, ok := e.ObjectNew.GetAnnotations()[portMap]; !ok {
+			return false
+		}
+		oldPorts := e.ObjectOld.(*corev1.Service).Spec.Ports
+		newPorts := e.ObjectNew.(*corev1.Service).Spec.Ports
+		return !slices.EqualFunc(oldPorts, newPorts, func(a, b corev1.ServicePort) bool {
+			return a.Name == b.Name && a.NodePort == b.NodePort
+		})
 	}}
 	return ctrl.NewControllerManagedBy(mgr).Named("named_ports").
 		WithOptions(controller.Options{RateLimiter: retryLimiter(r.Interval)}).

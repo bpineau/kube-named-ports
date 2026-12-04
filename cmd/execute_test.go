@@ -169,3 +169,54 @@ func TestOverriddenConfigValuesDoNotPreventStartup(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestWatchNamespaceScope(t *testing.T) {
+	for _, tc := range []struct {
+		name, yaml  string
+		env         *string
+		flags, want []string
+		reject      bool
+	}{
+		{name: "default"},
+		{name: "list in YAML", yaml: "[blue, green]", want: []string{"blue", "green"}},
+		{name: "environment overrides file", yaml: "[blue]", env: new("green,tools"), want: []string{"green", "tools"}},
+		{name: "repeated flag overrides environment", env: new("green"), flags: []string{"--watch-namespaces=blue", "--watch-namespaces=tools"}, want: []string{"blue", "tools"}},
+		{name: "empty flag", flags: []string{"--watch-namespaces="}, reject: true},
+		{name: "empty environment", yaml: "[blue]", env: new(""), reject: true},
+		{name: "empty list", yaml: "[]", reject: true},
+		{name: "null", yaml: "null", reject: true},
+		{name: "wildcard", yaml: "['*']", reject: true},
+		{name: "non-string name", yaml: "[123]", reject: true},
+		{name: "empty member", env: new("blue,,green"), reject: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := "cluster: example\n"
+			if tc.yaml != "" {
+				body += "watch-namespaces: " + tc.yaml + "\n"
+			}
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if tc.env != nil {
+				t.Setenv("KMP_WATCH_NAMESPACES", *tc.env)
+			}
+			cmd := newCommand(func(_ context.Context, o options) error {
+				scope := o.managerOptions().Cache.DefaultNamespaces
+				if len(scope) != len(tc.want) {
+					t.Fatalf("unexpected cache scope %v", scope)
+				}
+				for _, ns := range tc.want {
+					if _, ok := scope[ns]; !ok {
+						t.Errorf("namespace %q is missing from cache scope", ns)
+					}
+				}
+				return nil
+			})
+			cmd.SetArgs(append([]string{"--config", path}, tc.flags...))
+			if err := cmd.Execute(); (err != nil) != tc.reject {
+				t.Fatalf("got error %v, reject = %t", err, tc.reject)
+			}
+		})
+	}
+}

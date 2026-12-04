@@ -37,6 +37,11 @@ func run(ctx context.Context, o options) error {
 	if err != nil {
 		return fmt.Errorf("load Kubernetes client configuration: %w", err)
 	}
+	if config.BearerTokenFile == podTokenFile {
+		if err := o.resolvePodCluster(ctx); err != nil {
+			return err
+		}
+	}
 	config.UserAgent = appName + "/" + version
 	groups, err := gcp.New(ctx, o.Project, o.Location, o.Cluster, o.DryRun)
 	if err != nil {
@@ -57,7 +62,7 @@ func (o options) managerOptions() ctrl.Options {
 	if o.HealthPort != 0 {
 		probes = ":" + strconv.Itoa(o.HealthPort)
 	}
-	return ctrl.Options{
+	opts := ctrl.Options{
 		HealthProbeBindAddress:  probes,
 		LivenessEndpointName:    "/health",
 		LeaderElection:          o.LeaderElect,
@@ -65,6 +70,13 @@ func (o options) managerOptions() ctrl.Options {
 		LeaderElectionNamespace: o.LeaderNamespace,
 		Metrics:                 metricsserver.Options{BindAddress: o.MetricsAddress},
 	}
+	if len(o.WatchNamespaces) > 0 {
+		opts.Cache.DefaultNamespaces = make(map[string]cache.Config, len(o.WatchNamespaces))
+		for _, ns := range o.WatchNamespaces {
+			opts.Cache.DefaultNamespaces[ns] = cache.Config{}
+		}
+	}
+	return opts
 }
 
 func setupManager(ctx context.Context, mgr ctrl.Manager, interval time.Duration, groups controller.GroupSyncer) error {

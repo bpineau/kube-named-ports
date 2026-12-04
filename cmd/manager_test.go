@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -8,10 +9,14 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"testing"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/yaml"
@@ -37,6 +42,15 @@ func TestManagerWatchesServices(t *testing.T) {
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
 		t.Skip("set KUBEBUILDER_ASSETS to run with a local API server")
 	}
+	for _, tc := range []struct {
+		name, dir  string
+		restricted bool
+	}{{"cluster-wide", "../deploy", false}, {"restricted", "../examples/restricted", true}} {
+		t.Run(tc.name, func(t *testing.T) { testManagerWatchesServices(t, tc.dir, tc.restricted) })
+	}
+}
+
+func testManagerWatchesServices(t *testing.T, dir string, restricted bool) {
 	env := &envtest.Environment{}
 	cfg, err := env.Start()
 	if err != nil {
@@ -53,12 +67,12 @@ func TestManagerWatchesServices(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	manifest, err := os.Open("../deploy/controller.yaml")
+	kubectl := filepath.Join(os.Getenv("KUBEBUILDER_ASSETS"), "kubectl")
+	manifest, err := exec.CommandContext(ctx, kubectl, "kustomize", dir).CombinedOutput()
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("render %s: %v: %s", dir, err, manifest)
 	}
-	t.Cleanup(func() { _ = manifest.Close() })
-	decoder := yaml.NewYAMLOrJSONDecoder(manifest, 4096)
+	decoder := yaml.NewYAMLOrJSONDecoder(bytes.NewReader(manifest), 4096)
 	for {
 		var obj unstructured.Unstructured
 		err := decoder.Decode(&obj)
@@ -82,7 +96,36 @@ func TestManagerWatchesServices(t *testing.T) {
 	if err := listener.Close(); err != nil {
 		t.Fatal(err)
 	}
-	opts := options{HealthPort: addr.Port, MetricsAddress: "0", LeaderElect: true, LeaderNamespace: "kube-named-ports"}
+	var deployment appsv1.Deployment
+	if err := c.Get(ctx, client.ObjectKey{Namespace: "kube-named-ports", Name: "kube-named-ports"}, &deployment); err != nil {
+		t.Fatal(err)
+	}
+	var opts options
+	command := newCommand(func(_ context.Context, o options) error { opts = o; return nil })
+	command.SetArgs(deployment.Spec.Template.Spec.Containers[0].Args)
+	if err := command.ExecuteContext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	opts.HealthPort, opts.LeaderNamespace = addr.Port, deployment.Namespace
+
+	if restricted {
+		scoped, err := client.New(controllerConfig, client.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, scope := range [][]client.ListOption{nil, {client.InNamespace(deployment.Namespace)}} {
+			if err := scoped.List(ctx, &corev1.ServiceList{}, scope...); !apierrors.IsForbidden(err) {
+				t.Fatalf("expected the ServiceAccount to be denied access outside its scope, got %v", err)
+			}
+		}
+		outside := &corev1.Service{
+			ObjectMeta: metav1.ObjectMeta{Name: "outside", Namespace: deployment.Namespace, Annotations: map[string]string{"kube-named-ports.io/port-map": `{"http":9999}`}},
+			Spec:       corev1.ServiceSpec{Ports: []corev1.ServicePort{{Port: 80}}},
+		}
+		if err := c.Create(ctx, outside); err != nil {
+			t.Fatal(err)
+		}
+	}
 	ch, stopLeader := startReplica(t, ctx, controllerConfig, opts)
 	await := func(ch updates, want map[string]int64) {
 		t.Helper()
@@ -143,6 +186,22 @@ func TestManagerWatchesServices(t *testing.T) {
 		t.Fatal(err)
 	}
 	await(ch, map[string]int64{"web": 8080, "tls": 443})
+	extra.Annotations = map[string]string{"kube-named-ports.io/port-map": `{"tls":"https"}`}
+	extra.Spec.Type = corev1.ServiceTypeNodePort
+	extra.Spec.Ports[0].Name = "https"
+	if err := c.Update(ctx, extra); err != nil {
+		t.Fatal(err)
+	}
+	await(ch, map[string]int64{"web": 8080, "tls": int64(extra.Spec.Ports[0].NodePort)})
+	newPort := int32(31001)
+	if extra.Spec.Ports[0].NodePort == newPort {
+		newPort++
+	}
+	extra.Spec.Ports[0].NodePort = newPort
+	if err := c.Update(ctx, extra); err != nil {
+		t.Fatal(err)
+	}
+	await(ch, map[string]int64{"web": 8080, "tls": int64(newPort)})
 	if err := c.Delete(ctx, extra); err != nil {
 		t.Fatal(err)
 	}

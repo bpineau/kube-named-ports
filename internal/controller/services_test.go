@@ -64,7 +64,7 @@ func TestInvalidAnnotations(t *testing.T) {
 		{portName: "Web", portValue: "80"}, {portName: "1web", portValue: "80"}, {portName: "web-", portValue: "80"},
 		{portName: "web", portValue: "0"}, {portMap: `{"web":65536}`}, {portMap: `{"http":1.5}`},
 	} {
-		if _, err := declaredPorts(annotations); err == nil {
+		if _, err := declaredPorts(service("invalid", annotations)); err == nil {
 			t.Errorf("accepted %v", annotations)
 		}
 	}
@@ -72,7 +72,7 @@ func TestInvalidAnnotations(t *testing.T) {
 
 func TestPortMapRejectsDuplicateNames(t *testing.T) {
 	for _, raw := range []string{`{"web":80,"web":443}`, `{"web":80,"w\u0065b":443}`} {
-		if ports, err := declaredPorts(map[string]string{portMap: raw}); err == nil {
+		if ports, err := declaredPorts(service("duplicate", map[string]string{portMap: raw})); err == nil {
 			t.Errorf("accepted a port map with duplicate names: %v", ports)
 		}
 	}

@@ -8,6 +8,13 @@ builds:
     ldflags:
       - -s -w -X github.com/bpineau/kube-named-ports/cmd.version={{ .Version }}
 
+archives:
+  - files:
+      - LICENSE
+      - README.md
+      - deploy/*.yaml
+      - examples/restricted/*.yaml
+
 dockers_v2:
   - dockerfile: Dockerfile.goreleaser
     extra_files: [LICENSE]
