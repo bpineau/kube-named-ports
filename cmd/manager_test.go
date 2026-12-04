@@ -1,0 +1,135 @@
+package cmd
+
+import (
+	"context"
+	"errors"
+	"io"
+	"maps"
+	"os"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/util/yaml"
+	"k8s.io/client-go/rest"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/envtest"
+)
+
+type updates chan map[string]int64
+
+func (ch updates) Sync(ctx context.Context, ports map[string]int64) error {
+	select {
+	case ch <- ports:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// Exercise the shipped RBAC, Lease, informer, cache and manager shutdown.
+func TestManagerWatchesServices(t *testing.T) {
+	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
+		t.Skip("set KUBEBUILDER_ASSETS to run with a local API server")
+	}
+	env := &envtest.Environment{}
+	cfg, err := env.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := env.Stop(); err != nil {
+			t.Error(err)
+		}
+	})
+	c, err := client.New(cfg, client.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	manifest, err := os.Open("../deploy/controller.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = manifest.Close() })
+	decoder := yaml.NewYAMLOrJSONDecoder(manifest, 4096)
+	for {
+		var obj unstructured.Unstructured
+		err := decoder.Decode(&obj)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Create(ctx, &obj); err != nil {
+			t.Fatalf("install %s %s: %v", obj.GetKind(), obj.GetName(), err)
+		}
+	}
+	controllerConfig := rest.CopyConfig(cfg)
+	controllerConfig.Impersonate.UserName = "system:serviceaccount:kube-named-ports:kube-named-ports"
+	opts := options{MetricsAddress: "0", LeaderElect: true, LeaderNamespace: "kube-named-ports"}
+	ch := make(updates, 10)
+	done := make(chan error, 1)
+	go func() { done <- runManager(ctx, controllerConfig, opts, ch) }()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Error(err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Error("manager did not shut down")
+		}
+	})
+	await := func(want map[string]int64) {
+		t.Helper()
+		for {
+			select {
+			case ports := <-ch:
+				if maps.Equal(ports, want) {
+					return
+				}
+			case <-ctx.Done():
+				t.Fatalf("timed out waiting for %v", want)
+			}
+		}
+	}
+	create := func(name, raw string) *corev1.Service {
+		t.Helper()
+		s := &corev1.Service{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:        name,
+				Namespace:   "default",
+				Annotations: map[string]string{"kube-named-ports.io/port-map": raw},
+			},
+			Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{Port: 80}}},
+		}
+		if err := c.Create(ctx, s); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	base := create("base", `{"http":80}`)
+	await(map[string]int64{"http": 80})
+	extra := create("extra", `{"tls":443}`)
+	await(map[string]int64{"http": 80, "tls": 443})
+	base.Annotations = nil
+	if err := c.Update(ctx, base); err != nil {
+		t.Fatal(err)
+	}
+	await(map[string]int64{"tls": 443})
+	base.Annotations = map[string]string{"kube-named-ports.io/port-map": `{"web":8080}`}
+	if err := c.Update(ctx, base); err != nil {
+		t.Fatal(err)
+	}
+	await(map[string]int64{"web": 8080, "tls": 443})
+	if err := c.Delete(ctx, extra); err != nil {
+		t.Fatal(err)
+	}
+	await(map[string]int64{"web": 8080})
+}

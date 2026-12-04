@@ -5,19 +5,12 @@ import (
 	"os"
 
 	"github.com/bpineau/kube-named-ports/cmd"
+	ctrl "sigs.k8s.io/controller-runtime"
 )
 
-//var privateExitHandler func(code int) = os.Exit
-var privateExitHandler = os.Exit
-
-// ExitWrapper allow unit tests on main() exit values
-func ExitWrapper(exit int) {
-	privateExitHandler(exit)
-}
-
 func main() {
-	if err := cmd.Execute(); err != nil {
-		fmt.Printf("%+v", err)
-		ExitWrapper(1)
+	if err := cmd.Execute(ctrl.SetupSignalHandler()); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
 	}
 }

@@ -1,9 +1,14 @@
-FROM golang:1.13.4 as builder
-WORKDIR /go/src/github.com/bpineau/kube-named-ports
-COPY . .
-RUN make build
+FROM --platform=$BUILDPLATFORM golang:1.27.4 AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY main.go ./
+COPY cmd/ cmd/
+COPY internal/ internal/
+ARG TARGETOS
+ARG TARGETARCH
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -o /kube-named-ports .
 
-FROM alpine:3.10.3
-RUN apk --no-cache add ca-certificates
-COPY --from=builder /go/src/github.com/bpineau/kube-named-ports/kube-named-ports /usr/bin/
+FROM gcr.io/distroless/static-debian13:nonroot
+COPY --from=build /kube-named-ports /usr/bin/kube-named-ports
 ENTRYPOINT ["/usr/bin/kube-named-ports"]

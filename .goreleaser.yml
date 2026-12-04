@@ -1,34 +1,19 @@
+version: 2
+
 builds:
-  -
-    ldflags: -s -w -X github.com/bpineau/kube-named-ports/cmd.version={{.Version}}
-    env:
-      - CGO_ENABLED=0
-      - GO111MODULE=on
-    goos:
-      - darwin
-      - linux
-    goarch:
-      - amd64
+  - env: [CGO_ENABLED=0]
+    goos: [linux, darwin]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags:
+      - -s -w -X github.com/bpineau/kube-named-ports/cmd.version={{ .Version }}
 
-before:
-  hooks:
-  - go mod download
-
-#release:
-#  # publish as a github release draft - let a human validate
-#  # (well, no after all - or docker image won't be published either)
-#  draft: true
+dockers_v2:
+  - dockerfile: Dockerfile.goreleaser
+    images: [bpineau/kube-named-ports]
+    tags: ["{{ .Tag }}", latest]
+    platforms: [linux/amd64, linux/arm64]
 
 changelog:
   filters:
-    exclude:
-      - Merge
-
-dockers:
-  - image_templates:
-    - "bpineau/kube-named-ports:latest"
-    - "bpineau/kube-named-ports:{{ .Tag }}"
-    goos: linux
-    goarch: amd64
-    dockerfile: Dockerfile.goreleaser
-    #skip_push: true
+    exclude: ["^Merge"]

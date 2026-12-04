@@ -1,51 +1,26 @@
-export GO111MODULE := on
+.PHONY: all build install fmt lint test envtest clean
 
 all: build
 
-tools:
-	which golangci-lint || ( curl -sfL https://raw.githubusercontent.com/golangci/golangci-lint/master/install.sh| sh -s -- -b $$(go env GOPATH)/bin v1.21.0 )
-	which goveralls || go get github.com/mattn/goveralls
+build:
+	CGO_ENABLED=0 go build -trimpath .
 
-lint:
-	golangci-lint --concurrency=1 --deadline=300s --disable-all \
-		--enable=golint \
-		--enable=vet \
-		--enable=vetshadow \
-		--enable=varcheck \
-		--enable=errcheck \
-		--enable=structcheck \
-		--enable=deadcode \
-		--enable=ineffassign \
-		--enable=dupl \
-		--enable=varcheck \
-		--enable=interfacer \
-		--enable=goconst \
-		--enable=megacheck \
-		--enable=unparam \
-		--enable=misspell \
-		--enable=gas \
-		--enable=goimports \
-		--enable=gocyclo \
-		run ./...
+install:
+	CGO_ENABLED=0 go install -trimpath .
 
 fmt:
 	go fmt ./...
 
-build:
-	env CGO_ENABLED=0 go build
-
-install:
-	env CGO_ENABLED=0 go install
-
-clean:
-	rm -rf dist/
-	go clean
-
-coverall:
-	goveralls -service=travis-ci -package github.com/bpineau/kube-named-ports/pkg/...
+lint:
+	golangci-lint run ./...
 
 test:
-	go test github.com/bpineau/kube-named-ports/...
-	go test -race -cover github.com/bpineau/kube-named-ports/...
+	go test -race -timeout 3m -cover ./...
 
-.PHONY: tools lint fmt install clean coverall test all
+envtest:
+	@assets="$$(go run sigs.k8s.io/controller-runtime/tools/setup-envtest@v0.25.3 use -p path '1.37.x')" && \
+	KUBEBUILDER_ASSETS="$$assets" go test -race -timeout 2m -run '^TestManagerWatchesServices$$' ./cmd
+
+clean:
+	go clean
+	rm -rf dist/
